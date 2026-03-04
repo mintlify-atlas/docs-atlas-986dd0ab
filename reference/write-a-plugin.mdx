@@ -1,0 +1,575 @@
+---
+title: Write a Plugin
+description: Step-by-step guide to creating Takopi plugins
+---
+
+Takopi supports entrypoint-based plugins for engines, transports, and commands. This guide walks through creating each plugin type.
+
+## Plugin Types
+
+Takopi has three plugin types:
+
+<CardGroup cols={3}>
+  <Card title="Engine" icon="microchip">
+    Integrate custom AI engines
+  </Card>
+  <Card title="Transport" icon="messages">
+    Connect to messaging platforms
+  </Card>
+  <Card title="Command" icon="terminal">
+    Add custom `/` commands
+  </Card>
+</CardGroup>
+
+## Prerequisites
+
+Before starting, ensure you have:
+
+- A Python package with `pyproject.toml`
+- Takopi installed (`pip install takopi`)
+- Understanding of Python entrypoints
+
+## Quick Start Checklist
+
+<Steps>
+  <Step title="Pick a plugin ID">
+    Choose a unique ID matching `^[a-z0-9_]{1,32}$`
+
+    ```python
+    # Good IDs
+    "claude", "slack", "my_command", "acme_engine"
+
+    # Bad IDs
+    "MyPlugin"  # uppercase not allowed
+    "plugin-name"  # hyphens not allowed
+    "a_very_long_plugin_name_exceeding_limit"  # too long
+    ```
+  </Step>
+
+  <Step title="Add entrypoint">
+    Add the entrypoint to your `pyproject.toml`
+
+    ```toml
+    [project.entry-points."takopi.engine_backends"]
+    myengine = "mypackage.backend:BACKEND"
+    ```
+  </Step>
+
+  <Step title="Implement backend">
+    Create a backend object with `id` matching the entrypoint name
+
+    ```python
+    # mypackage/backend.py
+    BACKEND = EngineBackend(id="myengine", ...)
+    ```
+  </Step>
+
+  <Step title="Install and validate">
+    Install your package and validate discovery
+
+    ```bash
+    pip install -e .
+    takopi plugins --load
+    ```
+  </Step>
+</Steps>
+
+## Engine Backend Plugin
+
+Engine backends integrate custom AI engines that can execute code and use tools.
+
+### Minimal Example
+
+```python myengine/backend.py
+from pathlib import Path
+from takopi.api import EngineBackend, EngineConfig, Runner
+
+def build_runner(config: EngineConfig, config_path: Path) -> Runner:
+    """Build a runner from config."""
+    model = config.get("model")
+    return MyEngineRunner(model=model)
+
+BACKEND = EngineBackend(
+    id="myengine",
+    build_runner=build_runner,
+    cli_cmd="myengine",
+    install_cmd="pip install myengine",
+)
+```
+
+### Entrypoint Configuration
+
+```toml pyproject.toml
+[project.entry-points."takopi.engine_backends"]
+myengine = "myengine.backend:BACKEND"
+```
+
+### Runner Implementation
+
+For JSONL-streaming CLIs, extend `JsonlSubprocessRunner`:
+
+```python myengine/runner.py
+import re
+from dataclasses import dataclass
+from takopi.api import (
+    JsonlSubprocessRunner,
+    ResumeTokenMixin,
+    EngineId,
+    ResumeToken,
+    TakopiEvent,
+    EventFactory,
+)
+
+ENGINE: EngineId = "myengine"
+_RESUME_RE = re.compile(
+    r"(?im)^\s*`?myengine\s+--resume\s+(?P<token>[^`\s]+)`?\s*$"
+)
+
+@dataclass
+class MyEngineRunner(ResumeTokenMixin, JsonlSubprocessRunner):
+    engine: EngineId = ENGINE
+    resume_re: re.Pattern[str] = _RESUME_RE
+    model: str | None = None
+
+    def command(self) -> str:
+        return "myengine"
+
+    def build_args(self, prompt, resume, *, state) -> list[str]:
+        args = ["--json", "--verbose"]
+        if resume:
+            args.extend(["--resume", resume.value])
+        if self.model:
+            args.extend(["--model", self.model])
+        return args
+
+    def stdin_payload(self, prompt, resume, *, state) -> bytes | None:
+        return prompt.encode()
+
+    def new_state(self, prompt, resume):
+        return MyEngineState(factory=EventFactory(ENGINE))
+
+    def decode_jsonl(self, *, line: bytes):
+        # Use msgspec or json to decode
+        return json.loads(line)
+
+    def translate(self, data, *, state, resume, found_session) -> list[TakopiEvent]:
+        # Translate engine events to Takopi events
+        match data:
+            case {"type": "session_start", "session_id": session_id}:
+                token = ResumeToken(engine=ENGINE, value=session_id)
+                return [state.factory.started(token, title="myengine")]
+            case {"type": "tool_use", "id": tool_id, "name": name}:
+                return [state.factory.action_started(
+                    action_id=tool_id,
+                    kind="tool",
+                    title=name
+                )]
+            case {"type": "final", "ok": ok, "answer": answer}:
+                if ok:
+                    return [state.factory.completed_ok(
+                        answer=answer,
+                        resume=found_session or resume
+                    )]
+                else:
+                    return [state.factory.completed_error(
+                        error="Engine failed",
+                        resume=found_session or resume
+                    )]
+            case _:
+                return []
+```
+
+<Accordion title="Real Example: Claude Runner">
+```python
+# From takopi/runners/claude.py
+@dataclass(slots=True)
+class ClaudeRunner(ResumeTokenMixin, JsonlSubprocessRunner):
+    engine: EngineId = "claude"
+    resume_re: re.Pattern[str] = _RESUME_RE
+
+    claude_cmd: str = "claude"
+    model: str | None = None
+    allowed_tools: list[str] | None = None
+    session_title: str = "claude"
+
+    def format_resume(self, token: ResumeToken) -> str:
+        return f"`claude --resume {token.value}`"
+
+    def build_args(self, prompt, resume, *, state) -> list[str]:
+        args = ["-p", "--output-format", "stream-json", "--verbose"]
+        if resume:
+            args.extend(["--resume", resume.value])
+        if self.model:
+            args.extend(["--model", self.model])
+        if self.allowed_tools:
+            args.extend(["--allowedTools", ",".join(self.allowed_tools)])
+        args.extend(["--", prompt])
+        return args
+
+    def decode_jsonl(self, *, line: bytes):
+        return claude_schema.decode_stream_json_line(line)
+
+    def translate(self, data, *, state, resume, found_session):
+        return translate_claude_event(
+            data,
+            title=self.session_title,
+            state=state,
+            factory=state.factory,
+        )
+```
+</Accordion>
+
+### Configuration
+
+Engine config comes from `[<engine_id>]` in `takopi.toml`:
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set myengine.model "gpt-4"
+    takopi config set myengine.api_key "sk-..."
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [myengine]
+    model = "gpt-4"
+    api_key = "sk-..."
+    ```
+  </Tab>
+</Tabs>
+
+Access config in `build_runner`:
+
+```python
+def build_runner(config: EngineConfig, config_path: Path) -> Runner:
+    model = config.get("model")
+    api_key = config.get("api_key")
+
+    if not api_key:
+        raise ConfigError(f"Missing api_key in {config_path}")
+
+    return MyEngineRunner(model=model, api_key=api_key)
+```
+
+## Transport Backend Plugin
+
+Transport plugins connect Takopi to messaging platforms.
+
+<Info>
+Most transports should delegate message handling to `handle_message()` from `takopi.api`.
+</Info>
+
+### Minimal Example
+
+```python mytransport/backend.py
+from pathlib import Path
+from takopi.api import (
+    TransportBackend,
+    SetupResult,
+    SetupIssue,
+    TransportRuntime,
+)
+
+class MyTransport:
+    id = "mytransport"
+    description = "Custom transport integration"
+
+    def check_setup(self, *, config_path: Path) -> SetupResult:
+        """Validate configuration."""
+        config = read_config(config_path)
+        transport_config = config.get("transport", {}).get("mytransport", {})
+
+        issues = []
+        if not transport_config.get("api_key"):
+            issues.append(SetupIssue(
+                title="Missing API key",
+                lines=("Run: takopi config set transport.mytransport.api_key 'KEY'",)
+            ))
+
+        return SetupResult(issues=issues, config_path=config_path)
+
+    def interactive_setup(self, *, force: bool) -> bool:
+        """Guide user through setup."""
+        print("Setting up mytransport...")
+        api_key = input("Enter API key: ")
+        # Save config...
+        return True
+
+    def lock_token(self, *, transport_config: dict, config_path: Path) -> str | None:
+        """Return unique token to prevent parallel runs."""
+        return transport_config.get("user_id")
+
+    def build_and_run(
+        self,
+        *,
+        transport_config: dict,
+        config_path: Path,
+        runtime: TransportRuntime,
+        final_notify: bool,
+        default_engine_override: str | None,
+    ) -> None:
+        """Start transport loop."""
+        # Connect to messaging platform
+        # Handle incoming messages
+        pass
+
+BACKEND = MyTransport()
+```
+
+### Entrypoint Configuration
+
+```toml pyproject.toml
+[project.entry-points."takopi.transport_backends"]
+mytransport = "mytransport.backend:BACKEND"
+```
+
+### Configuration
+
+Transport config comes from `[transport.<id>]`:
+
+```toml takopi.toml
+[transport.mytransport]
+api_key = "..."
+user_id = "..."
+```
+
+## Command Backend Plugin
+
+Command plugins add custom `/command` handlers.
+
+### Minimal Example
+
+```python mycommand/backend.py
+from takopi.api import CommandBackend, CommandContext, CommandResult
+
+class HelloCommand:
+    id = "hello"
+    description = "Say hello"
+
+    async def handle(self, ctx: CommandContext) -> CommandResult | None:
+        name = ctx.args[0] if ctx.args else "world"
+        greeting = ctx.plugin_config.get("greeting", "Hello")
+        return CommandResult(text=f"{greeting}, {name}!")
+
+BACKEND = HelloCommand()
+```
+
+### Entrypoint Configuration
+
+```toml pyproject.toml
+[project.entry-points."takopi.command_backends"]
+hello = "mycommand.backend:BACKEND"
+```
+
+### Configuration
+
+Command config comes from `[plugins.<id>]`:
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set plugins.hello.greeting "Hi"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [plugins.hello]
+    greeting = "Hi"
+    ```
+  </Tab>
+</Tabs>
+
+Access config in `handle`:
+
+```python
+async def handle(self, ctx: CommandContext) -> CommandResult | None:
+    greeting = ctx.plugin_config.get("greeting", "Hello")
+    return CommandResult(text=f"{greeting}!")
+```
+
+### Using the Executor
+
+Commands can send messages or run engines:
+
+```python
+class BuildCommand:
+    id = "build"
+    description = "Build and test the project"
+
+    async def handle(self, ctx: CommandContext) -> CommandResult | None:
+        # Send a status message
+        await ctx.executor.send("Starting build...")
+
+        # Run an engine and capture output
+        result = await ctx.executor.run_one(
+            RunRequest(
+                prompt="Run the build and fix any errors",
+                context=ctx.runtime.resolve_message(
+                    ctx.text,
+                    ctx.reply_text
+                ).context
+            ),
+            mode="capture"  # Don't emit, just collect
+        )
+
+        if result.message:
+            return CommandResult(text=result.message.text)
+        return CommandResult(text="Build completed")
+```
+
+## Enable/Disable Plugins
+
+Control which installed plugins are loaded:
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    # Enable specific plugins only
+    takopi config set plugins.enabled '["plugin-a", "plugin-b"]'
+
+    # Enable all plugins (default)
+    takopi config set plugins.enabled '[]'
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [plugins]
+    # Enable specific plugins only
+    enabled = ["plugin-a", "plugin-b"]
+
+    # Enable all plugins (default)
+    enabled = []
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+The `enabled` list filters by **distribution name**, not plugin ID.
+</Note>
+
+## Validation
+
+Validate plugin discovery and loading:
+
+```bash
+# List discovered plugins
+takopi plugins
+
+# Validate plugin loading (catches import errors)
+takopi plugins --load
+```
+
+Expected output:
+
+```
+Engine backends:
+  myengine (myengine.backend:BACKEND)
+
+Command backends:
+  hello (mycommand.backend:BACKEND)
+```
+
+## Testing Your Plugin
+
+### Unit Tests
+
+Test translation logic in isolation:
+
+```python tests/test_myengine.py
+import pytest
+from myengine.runner import translate_myengine_event
+from takopi.api import EventFactory, StartedEvent, CompletedEvent
+
+def test_translate_session_start():
+    factory = EventFactory("myengine")
+    state = MyEngineState(factory=factory)
+
+    events = translate_myengine_event(
+        {"type": "session_start", "session_id": "abc123"},
+        title="myengine",
+        state=state,
+        factory=factory,
+    )
+
+    assert len(events) == 1
+    assert isinstance(events[0], StartedEvent)
+    assert events[0].resume.value == "abc123"
+```
+
+### Integration Tests
+
+Test the full runner:
+
+```python tests/test_myengine_runner.py
+import pytest
+from myengine.backend import build_runner
+
+@pytest.mark.asyncio
+async def test_runner_basic_flow():
+    runner = build_runner({"model": "test-model"}, Path("/tmp/config.toml"))
+
+    events = []
+    async for event in runner.run("test prompt", resume=None):
+        events.append(event)
+
+    assert len(events) >= 2
+    assert isinstance(events[0], StartedEvent)
+    assert isinstance(events[-1], CompletedEvent)
+    assert events[-1].resume == events[0].resume
+```
+
+## Publishing Your Plugin
+
+Once your plugin is ready:
+
+<Steps>
+  <Step title="Package metadata">
+    Ensure your `pyproject.toml` has complete metadata:
+
+    ```toml
+    [project]
+    name = "takopi-engine-myengine"
+    version = "0.1.0"
+    description = "MyEngine integration for Takopi"
+    dependencies = ["takopi>=0.14,<0.15"]
+
+    [project.entry-points."takopi.engine_backends"]
+    myengine = "takopi_engine_myengine:BACKEND"
+    ```
+  </Step>
+
+  <Step title="Build package">
+    ```bash
+    pip install build
+    python -m build
+    ```
+  </Step>
+
+  <Step title="Publish to PyPI">
+    ```bash
+    pip install twine
+    twine upload dist/*
+    ```
+  </Step>
+
+  <Step title="Document usage">
+    Add installation and configuration instructions to your README:
+
+    ```bash
+    pip install takopi-engine-myengine
+    takopi config set myengine.model "gpt-4"
+    ```
+  </Step>
+</Steps>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Plugin API Reference" icon="book" href="/reference/plugin-api">
+    Complete API documentation for plugin development
+  </Card>
+  <Card title="Add a Runner" icon="rocket" href="/reference/add-a-runner">
+    Deep dive into creating custom engine runners
+  </Card>
+</CardGroup>

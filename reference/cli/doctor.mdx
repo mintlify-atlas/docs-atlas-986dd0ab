@@ -1,0 +1,307 @@
+---
+title: takopi doctor
+description: Run configuration checks for the active transport
+---
+
+The `takopi doctor` command validates your Takopi configuration and checks connectivity to external services.
+
+## Usage
+
+```bash
+takopi doctor
+```
+
+<Note>
+Currently, `takopi doctor` only supports the Telegram transport backend. Support for additional transports may be added in future versions.
+</Note>
+
+## What It Checks
+
+The doctor command runs a series of checks to verify your setup:
+
+### 1. Telegram Token
+
+Validates your bot token by attempting to fetch bot information.
+
+**Success:**
+```
+- telegram token: ok (@your_bot)
+```
+
+**Failure:**
+```
+- telegram token: error (failed to fetch bot info)
+```
+
+### 2. Chat ID
+
+Verifies that the bot can access the configured chat.
+
+**Success:**
+```
+- chat_id: ok (private (12345678))
+```
+
+or for groups:
+```
+- chat_id: ok (group (-1001234567890))
+```
+
+**Failure:**
+```
+- chat_id: error (unreachable (12345678))
+```
+
+### 3. Topics Configuration
+
+If Telegram topics are enabled, validates the topics setup.
+
+**Success:**
+```
+- topics: ok (scope=projects)
+```
+
+**Disabled:**
+```
+- topics: ok (disabled)
+```
+
+**Failure:**
+```
+- topics: error (forum topics not enabled in this chat)
+```
+
+### 4. File Transfer
+
+Checks file transfer configuration and security settings.
+
+**Disabled:**
+```
+- file transfer: ok (disabled)
+```
+
+**Restricted:**
+```
+- file transfer: ok (restricted to 2 user id(s))
+```
+
+**Warning:**
+```
+- file transfer: warning (enabled for all users)
+```
+
+<Warning>
+Enabling file transfer for all users without restrictions (`allowed_user_ids`) is a security risk. Consider restricting it to specific user IDs.
+</Warning>
+
+### 5. Voice Transcription
+
+Validates voice transcription API key configuration.
+
+**Disabled:**
+```
+- voice transcription: ok (disabled)
+```
+
+**With Config Key:**
+```
+- voice transcription: ok (voice_transcription_api_key set)
+```
+
+**With Environment Variable:**
+```
+- voice transcription: ok (OPENAI_API_KEY set)
+```
+
+**Error:**
+```
+- voice transcription: error (API key not set)
+```
+
+## Output Format
+
+The doctor command outputs a report like:
+
+```
+takopi doctor
+- telegram token: ok (@my_bot)
+- chat_id: ok (private (12345678))
+- topics: ok (disabled)
+- file transfer: ok (restricted to 1 user id(s))
+- voice transcription: ok (disabled)
+```
+
+## Exit Codes
+
+- `0` - All checks passed (only `ok` and `warning` statuses)
+- `1` - At least one check failed (`error` status)
+
+## Error Examples
+
+### Missing Configuration
+
+If the config file is missing or invalid:
+
+```bash
+takopi doctor
+# Output: error: Missing [transports.telegram] in ~/.config/takopi/config.toml
+# Exit code: 1
+```
+
+### Invalid Bot Token
+
+```bash
+takopi doctor
+# Output:
+# takopi doctor
+# - telegram token: error (failed to fetch bot info)
+# - chat_id: error (skipped (token invalid))
+# - topics: error (skipped (token invalid))
+# - file transfer: ok (disabled)
+# - voice transcription: ok (disabled)
+# Exit code: 1
+```
+
+### Unreachable Chat
+
+```bash
+takopi doctor
+# Output:
+# takopi doctor
+# - telegram token: ok (@my_bot)
+# - chat_id: error (unreachable (12345678))
+# - topics: ok (disabled)
+# - file transfer: ok (disabled)
+# - voice transcription: ok (disabled)
+# Exit code: 1
+```
+
+### Topics Configuration Error
+
+```bash
+takopi doctor
+# Output:
+# takopi doctor
+# - telegram token: ok (@my_bot)
+# - chat_id: ok (supergroup (-1001234567890))
+# - topics: error (forum topics not enabled in this chat)
+# - file transfer: ok (disabled)
+# - voice transcription: ok (disabled)
+# Exit code: 1
+```
+
+## Common Issues
+
+### Issue: "failed to fetch bot info"
+
+**Cause:** Invalid or revoked bot token.
+
+**Solution:**
+1. Get a new token from [@BotFather](https://t.me/BotFather)
+2. Update your config:
+   ```bash
+   takopi config set transports.telegram.bot_token "123456:ABC-DEF"
+   ```
+
+### Issue: "unreachable (chat_id)"
+
+**Cause:** Bot doesn't have access to the chat, or chat_id is incorrect.
+
+**Solution:**
+1. For private chats: Send `/start` to your bot
+2. For groups: Add the bot to the group
+3. Use `takopi chat-id` to get the correct chat ID
+4. Update config:
+   ```bash
+   takopi config set transports.telegram.chat_id 12345678
+   ```
+
+### Issue: "forum topics not enabled"
+
+**Cause:** Topics are enabled in config but not in the Telegram chat.
+
+**Solution:**
+1. In Telegram, enable forum topics in group settings
+2. Or disable topics in config:
+   ```bash
+   takopi config set transports.telegram.topics.enabled false
+   ```
+
+### Issue: "API key not set"
+
+**Cause:** Voice transcription is enabled but no API key is configured.
+
+**Solution:**
+
+Option 1 - Set in config:
+```bash
+takopi config set transports.telegram.voice_transcription_api_key "sk-..."
+```
+
+Option 2 - Use environment variable:
+```bash
+export OPENAI_API_KEY="sk-..."
+```
+
+Option 3 - Disable voice transcription:
+```bash
+takopi config set transports.telegram.voice_transcription false
+```
+
+## Interpreting Output
+
+### Status Levels
+
+<ParamField path="ok" type="status">
+  The check passed successfully. Everything is working as expected.
+</ParamField>
+
+<ParamField path="warning" type="status">
+  The check passed but there's a potential issue or insecure configuration.
+  
+  The bot will work, but you should review the warning and consider fixing it.
+</ParamField>
+
+<ParamField path="error" type="status">
+  The check failed. The bot may not work correctly until this is fixed.
+</ParamField>
+
+### Skipped Checks
+
+If a check depends on a previous check that failed, it will be skipped:
+
+```
+- telegram token: error (failed to fetch bot info)
+- chat_id: error (skipped (token invalid))
+- topics: error (skipped (token invalid))
+```
+
+Fix the root cause (token) and re-run `takopi doctor`.
+
+## When to Run Doctor
+
+- After initial setup (`takopi --onboard`)
+- After manual config changes
+- When experiencing connection issues
+- Before deploying to production
+- After changing Telegram chat or bot settings
+
+## Related Commands
+
+- [`takopi --onboard`](/reference/cli/overview#global-options) - Interactive setup wizard
+- [`takopi config`](/reference/cli/config) - View and modify configuration
+- [`takopi chat-id`](/reference/cli/overview) - Get your Telegram chat ID
+
+## Limitations
+
+<Info>
+`takopi doctor` currently only supports the Telegram transport. If you're using a custom transport backend, you'll need to validate it manually.
+</Info>
+
+## Configuration Reference
+
+For details on configuration keys checked by doctor, see:
+
+- [Transport Configuration](/reference/configuration)
+- [Telegram Settings](/reference/configuration#transportstelegram)
+- [Topics Configuration](/reference/configuration#transportstelegramtopics)

@@ -1,0 +1,177 @@
+---
+title: Projects
+description: Route messages to different repositories using aliases
+icon: folder-tree
+---
+
+Projects let you route messages to repos from anywhere using `/alias`. Each project can have its own configuration, including default engines, worktree settings, and associated chat IDs.
+
+## Registering a Project
+
+### Initialize from Directory
+
+Navigate to your repository and register it:
+
+```bash
+cd ~/dev/happy-gadgets
+takopi init happy-gadgets
+```
+
+This adds a project to your config:
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set projects.happy-gadgets.path "~/dev/happy-gadgets"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [projects.happy-gadgets]
+    path = "~/dev/happy-gadgets"
+    ```
+  </Tab>
+</Tabs>
+
+## Targeting Projects from Chat
+
+Send messages to a specific project using its alias:
+
+```
+/happy-gadgets pinky-link two threads
+```
+
+The message will execute in the context of the `happy-gadgets` project directory.
+
+## Project Configuration
+
+### Project-Specific Settings
+
+Projects can override global defaults:
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set projects.happy-gadgets.path "~/dev/happy-gadgets"
+    takopi config set projects.happy-gadgets.default_engine "claude"
+    takopi config set projects.happy-gadgets.worktrees_dir ".worktrees"
+    takopi config set projects.happy-gadgets.worktree_base "master"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [projects.happy-gadgets]
+    path = "~/dev/happy-gadgets"
+    default_engine = "claude"
+    worktrees_dir = ".worktrees"
+    worktree_base = "master"
+    ```
+  </Tab>
+</Tabs>
+
+### Configuration Structure
+
+Projects are defined using the `ProjectConfig` dataclass:
+
+```python
+@dataclass(frozen=True, slots=True)
+class ProjectConfig:
+    alias: str
+    path: Path
+    worktrees_dir: Path
+    default_engine: str | None = None
+    worktree_base: str | None = None
+    chat_id: int | None = None
+
+    @property
+    def worktrees_root(self) -> Path:
+        if self.worktrees_dir.is_absolute():
+            return self.worktrees_dir
+        return self.path / self.worktrees_dir
+```
+
+<Accordion title="Available Configuration Options">
+  - **path**: Absolute path to the project repository
+  - **default_engine**: Override the global default engine for this project
+  - **worktrees_dir**: Directory for git worktrees (relative to project path)
+  - **worktree_base**: Base branch for creating new worktrees
+  - **chat_id**: Associate a specific Telegram chat with this project
+</Accordion>
+
+## Hot Reload
+
+If you expect to edit config while Takopi is running, enable hot reload:
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set watch_config true
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    watch_config = true
+    ```
+  </Tab>
+</Tabs>
+
+## Default Project
+
+If you mostly work in one repo, set it as default:
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set default_project "happy-gadgets"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    default_project = "happy-gadgets"
+    ```
+  </Tab>
+</Tabs>
+
+With a default project set, messages without a project alias will target that project automatically.
+
+## Project Resolution
+
+The `ProjectsConfig` class handles project resolution:
+
+```python
+@dataclass(frozen=True, slots=True)
+class ProjectsConfig:
+    projects: dict[str, ProjectConfig]
+    default_project: str | None = None
+    chat_map: dict[int, str] = field(default_factory=dict)
+
+    def resolve(self, alias: str | None) -> ProjectConfig | None:
+        if alias is None:
+            if self.default_project is None:
+                return None
+            return self.projects.get(self.default_project)
+        return self.projects.get(alias.lower())
+
+    def project_for_chat(self, chat_id: int | None) -> str | None:
+        if chat_id is None:
+            return None
+        return self.chat_map.get(chat_id)
+```
+
+<Info>
+  Projects are case-insensitive. `/Happy-Gadgets` and `/happy-gadgets` both target the same project.
+</Info>
+
+## Related Pages
+
+<CardGroup cols={2}>
+  <Card title="Context Resolution" icon="diagram-project" href="/reference/directives">
+    How Takopi resolves project and branch context
+  </Card>
+  <Card title="Worktrees" icon="code-branch" href="/features/worktrees">
+    Run tasks in isolated git worktrees
+  </Card>
+  <Card title="Topics" icon="comments" href="/features/topics">
+    Bind forum threads to projects
+  </Card>
+</CardGroup>

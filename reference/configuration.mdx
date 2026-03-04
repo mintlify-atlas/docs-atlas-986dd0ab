@@ -1,0 +1,595 @@
+---
+title: Configuration
+description: Complete configuration reference for Takopi
+---
+
+Takopi reads configuration from `~/.takopi/takopi.toml`. All configuration is optional except for transport settings.
+
+## Config file location
+
+The configuration file is located at:
+
+```
+~/.takopi/takopi.toml
+```
+
+## Hot reload
+
+If you expect to edit config while Takopi is running, enable hot reload:
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set watch_config true
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    watch_config = true
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+Transport configuration changes require a restart even with `watch_config` enabled.
+</Note>
+
+## Global settings
+
+Top-level configuration keys that control Takopi's default behavior.
+
+### watch_config
+
+<ParamField path="watch_config" type="boolean" default="false">
+  Enable hot-reload of config changes. Transport configuration changes still require a restart.
+</ParamField>
+
+### default_engine
+
+<ParamField path="default_engine" type="string" default="codex">
+  Default engine ID for new threads. Must match an available engine (codex, claude, opencode, pi, or plugin engine).
+</ParamField>
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set default_engine "claude"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    default_engine = "claude"
+    ```
+  </Tab>
+</Tabs>
+
+### default_project
+
+<ParamField path="default_project" type="string" default="null">
+  Default project alias. Must match a configured project in `projects.*`.
+</ParamField>
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set default_project "my-app"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    default_project = "my-app"
+    ```
+  </Tab>
+</Tabs>
+
+### transport
+
+<ParamField path="transport" type="string" default="telegram">
+  Transport backend ID. Currently only `telegram` is supported.
+</ParamField>
+
+## Transport configuration
+
+### transports.telegram
+
+Telegram transport configuration. Required when using the telegram transport.
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set transports.telegram.bot_token "123456:ABC-DEF..."
+    takopi config set transports.telegram.chat_id 123456789
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [transports.telegram]
+    bot_token = "123456:ABC-DEF..."
+    chat_id = 123456789
+    ```
+  </Tab>
+</Tabs>
+
+#### Basic settings
+
+<ParamField path="transports.telegram.bot_token" type="string" required>
+  Telegram bot token from @BotFather.
+</ParamField>
+
+<ParamField path="transports.telegram.chat_id" type="integer" required>
+  Default chat ID. Use positive IDs for private chats, negative IDs for groups/supergroups.
+</ParamField>
+
+<ParamField path="transports.telegram.allowed_user_ids" type="integer[]" default="[]">
+  Allowed sender user IDs. Empty array disables filtering (anyone can interact). When set, only these users can send messages.
+</ParamField>
+
+<Warning>
+When `allowed_user_ids` is set, updates without a sender ID (e.g., some channel posts) are ignored.
+</Warning>
+
+<ParamField path="transports.telegram.message_overflow" type="'trim' | 'split'" default="trim">
+  How to handle long final responses:
+  - `trim`: Truncate messages that exceed Telegram's limit
+  - `split`: Split long messages into multiple messages
+</ParamField>
+
+<ParamField path="transports.telegram.session_mode" type="'stateless' | 'chat'" default="stateless">
+  Auto-resume mode:
+  - `stateless`: Each message starts a new session
+  - `chat`: Messages in the same chat resume previous sessions
+  
+  Onboarding sets `chat` for assistant/workspace setups.
+</ParamField>
+
+<ParamField path="transports.telegram.show_resume_line" type="boolean" default="true">
+  Show resume line in message footer. Onboarding sets `false` for assistant/workspace setups.
+</ParamField>
+
+<ParamField path="transports.telegram.forward_coalesce_s" type="float" default="1.0">
+  Quiet window (in seconds) for combining a prompt with immediately-following forwarded messages. Set to `0` to disable.
+</ParamField>
+
+<ParamField path="transports.telegram.media_group_debounce_s" type="float" default="1.0">
+  Wait time (in seconds) for collecting media group items. Must be >= 0.
+</ParamField>
+
+#### Voice transcription
+
+<ParamField path="transports.telegram.voice_transcription" type="boolean" default="false">
+  Enable voice note transcription using OpenAI's Whisper API.
+</ParamField>
+
+<ParamField path="transports.telegram.voice_max_bytes" type="integer" default="10485760">
+  Maximum voice note size in bytes (default 10 MiB).
+</ParamField>
+
+<ParamField path="transports.telegram.voice_transcription_model" type="string" default="gpt-4o-mini-transcribe">
+  OpenAI transcription model name.
+</ParamField>
+
+<ParamField path="transports.telegram.voice_transcription_base_url" type="string" default="null">
+  Override base URL for voice transcription only.
+</ParamField>
+
+<ParamField path="transports.telegram.voice_transcription_api_key" type="string" default="null">
+  Override API key for voice transcription only.
+</ParamField>
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set transports.telegram.voice_transcription true
+    takopi config set transports.telegram.voice_max_bytes 20971520
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [transports.telegram]
+    voice_transcription = true
+    voice_max_bytes = 20971520
+    ```
+  </Tab>
+</Tabs>
+
+### transports.telegram.topics
+
+Forum topic features for Telegram supergroups.
+
+<ParamField path="transports.telegram.topics.enabled" type="boolean" default="false">
+  Enable forum-topic features.
+</ParamField>
+
+<ParamField path="transports.telegram.topics.scope" type="'auto' | 'main' | 'projects' | 'all'" default="auto">
+  Where topics are managed:
+  - `auto`: Automatically determine based on configuration
+  - `main`: Only manage topics in the main chat
+  - `projects`: Only manage topics in project chats
+  - `all`: Manage topics in all chats
+</ParamField>
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set transports.telegram.topics.enabled true
+    takopi config set transports.telegram.topics.scope "auto"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [transports.telegram.topics]
+    enabled = true
+    scope = "auto"
+    ```
+  </Tab>
+</Tabs>
+
+### transports.telegram.files
+
+File transfer features for uploading and downloading files via Telegram.
+
+<ParamField path="transports.telegram.files.enabled" type="boolean" default="false">
+  Enable `/file put` and `/file get` commands.
+</ParamField>
+
+<ParamField path="transports.telegram.files.auto_put" type="boolean" default="true">
+  Automatically save uploaded files.
+</ParamField>
+
+<ParamField path="transports.telegram.files.auto_put_mode" type="'upload' | 'prompt'" default="upload">
+  Whether uploads also start a run:
+  - `upload`: Only save the file
+  - `prompt`: Save file and start a run with the caption as prompt
+</ParamField>
+
+<ParamField path="transports.telegram.files.uploads_dir" type="string" default="incoming">
+  Relative path inside the repo/worktree for uploaded files. Must be a relative path.
+</ParamField>
+
+<ParamField path="transports.telegram.files.allowed_user_ids" type="integer[]" default="[]">
+  Allowed senders for file transfer. Empty array allows private chats (group usage requires admin).
+</ParamField>
+
+<ParamField path="transports.telegram.files.deny_globs" type="string[]" default="['.git/**', '.env', '.envrc', '*.pem', '.ssh/**']">
+  Glob patterns for files that cannot be transferred (e.g., `.git/**`, `**/*.pem`).
+</ParamField>
+
+<Info>
+**File size limits** (not configurable):
+- Uploads: 20 MiB
+- Downloads: 50 MiB
+</Info>
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set transports.telegram.files.enabled true
+    takopi config set transports.telegram.files.uploads_dir "incoming"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [transports.telegram.files]
+    enabled = true
+    uploads_dir = "incoming"
+    deny_globs = [".git/**", ".env", ".envrc", "*.pem", ".ssh/**"]
+    ```
+  </Tab>
+</Tabs>
+
+## Project configuration
+
+### projects.\<alias\>
+
+Project configuration allows you to define repository aliases and settings.
+
+<ParamField path="projects.<alias>.path" type="string" required>
+  Repository root path. Expands `~` for home directory. Relative paths are resolved against the config directory.
+</ParamField>
+
+<ParamField path="projects.<alias>.worktrees_dir" type="string" default=".worktrees">
+  Worktree root directory. Can be relative to `path` or an absolute path.
+</ParamField>
+
+<ParamField path="projects.<alias>.default_engine" type="string" default="null">
+  Per-project default engine. Overrides the global `default_engine` for this project.
+</ParamField>
+
+<ParamField path="projects.<alias>.worktree_base" type="string" default="null">
+  Base branch for new worktrees. Falls back to `origin/HEAD`, current branch, `master`, or `main`.
+</ParamField>
+
+<ParamField path="projects.<alias>.chat_id" type="integer" default="null">
+  Bind a Telegram chat to this project. Messages from this chat automatically use this project.
+</ParamField>
+
+<Warning>
+**Validation rules:**
+- Each `projects.<alias>.chat_id` must be unique
+- Project `chat_id` must not match `transports.telegram.chat_id`
+- Project aliases cannot collide with engine IDs or reserved commands
+</Warning>
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set projects.my-app.path "~/dev/my-app"
+    takopi config set projects.my-app.worktrees_dir ".worktrees"
+    takopi config set projects.my-app.default_engine "claude"
+    takopi config set projects.my-app.worktree_base "main"
+    takopi config set projects.my-app.chat_id -1001234567890
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [projects.my-app]
+    path = "~/dev/my-app"
+    worktrees_dir = ".worktrees"
+    default_engine = "claude"
+    worktree_base = "main"
+    chat_id = -1001234567890
+    ```
+  </Tab>
+</Tabs>
+
+<Tip>
+Use `takopi init <alias>` to quickly register the current directory as a project.
+</Tip>
+
+### Example: Multiple projects
+
+```toml
+default_project = "backend"
+
+[projects.backend]
+path = "~/dev/acme/backend"
+worktrees_dir = ".worktrees"
+default_engine = "claude"
+worktree_base = "develop"
+
+[projects.frontend]
+path = "~/dev/acme/frontend"
+worktrees_dir = ".worktrees"
+default_engine = "opencode"
+worktree_base = "main"
+
+[projects.docs]
+path = "~/dev/acme/docs"
+default_engine = "claude"
+chat_id = -1001234567890
+```
+
+## Plugin configuration
+
+### plugins.enabled
+
+Control which installed plugins are loaded.
+
+<ParamField path="plugins.enabled" type="string[]" default="[]">
+  List of plugin distribution names to load. Empty array (default) loads all installed plugins. When non-empty, only plugins with matching names are loaded (case-insensitive).
+</ParamField>
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set plugins.enabled '["takopi-transport-slack", "takopi-engine-acme"]'
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [plugins]
+    enabled = ["takopi-transport-slack", "takopi-engine-acme"]
+    ```
+  </Tab>
+</Tabs>
+
+### plugins.\<id\>
+
+Plugin-specific configuration lives under `[plugins.<id>]` and is passed to command plugins.
+
+```toml
+[plugins]
+enabled = ["takopi-plugin-custom"]
+
+[plugins.custom]
+api_key = "..."
+endpoint = "https://api.example.com"
+```
+
+## Engine configuration
+
+Engines use **top-level tables** keyed by engine ID. Built-in engines: `codex`, `claude`, `opencode`, `pi`.
+
+### codex
+
+Configuration for the Codex engine.
+
+<ParamField path="codex.extra_args" type="string[]" default="['-c', 'notify=[]']">
+  Extra CLI arguments for `codex` command. Exec-only flags are rejected.
+</ParamField>
+
+<ParamField path="codex.profile" type="string" default="null">
+  Passed as `--profile <name>` and used as the session title.
+</ParamField>
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set codex.extra_args '["--verbose"]'
+    takopi config set codex.profile "work"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [codex]
+    extra_args = ["--verbose"]
+    profile = "work"
+    ```
+  </Tab>
+</Tabs>
+
+### claude
+
+Configuration for the Claude Desktop engine.
+
+<ParamField path="claude.model" type="string" default="null">
+  Optional model override.
+</ParamField>
+
+<ParamField path="claude.allowed_tools" type="string[]" default="['Bash', 'Read', 'Edit', 'Write']">
+  Auto-approve tool rules. Tools in this list will be automatically approved.
+</ParamField>
+
+<ParamField path="claude.dangerously_skip_permissions" type="boolean" default="false">
+  Skip Claude permissions prompts. Use with caution.
+</ParamField>
+
+<ParamField path="claude.use_api_billing" type="boolean" default="false">
+  Keep `ANTHROPIC_API_KEY` for API billing instead of using desktop credits.
+</ParamField>
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set claude.model "claude-sonnet-4-5-20250929"
+    takopi config set claude.allowed_tools '["Bash", "Read", "Edit", "Write"]'
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [claude]
+    model = "claude-sonnet-4-5-20250929"
+    allowed_tools = ["Bash", "Read", "Edit", "Write"]
+    dangerously_skip_permissions = false
+    ```
+  </Tab>
+</Tabs>
+
+### opencode
+
+Configuration for the OpenCode engine.
+
+<ParamField path="opencode.model" type="string" default="null">
+  Optional model override.
+</ParamField>
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set opencode.model "claude-sonnet"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [opencode]
+    model = "claude-sonnet"
+    ```
+  </Tab>
+</Tabs>
+
+### pi
+
+Configuration for the Pi engine.
+
+<ParamField path="pi.model" type="string" default="null">
+  Model to use. Passed as `--model` to pi command.
+</ParamField>
+
+<ParamField path="pi.provider" type="string" default="null">
+  Provider to use. Passed as `--provider` to pi command.
+</ParamField>
+
+<ParamField path="pi.extra_args" type="string[]" default="[]">
+  Extra CLI arguments for `pi` command.
+</ParamField>
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set pi.model "gpt-4"
+    takopi config set pi.provider "openai"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [pi]
+    model = "gpt-4"
+    provider = "openai"
+    extra_args = []
+    ```
+  </Tab>
+</Tabs>
+
+## Complete example
+
+```toml
+# Global settings
+watch_config = true
+default_engine = "claude"
+default_project = "backend"
+transport = "telegram"
+
+# Telegram transport
+[transports.telegram]
+bot_token = "123456:ABC-DEF..."
+chat_id = 123456789
+allowed_user_ids = [987654321]
+message_overflow = "split"
+voice_transcription = true
+session_mode = "chat"
+show_resume_line = false
+
+[transports.telegram.topics]
+enabled = true
+scope = "auto"
+
+[transports.telegram.files]
+enabled = true
+auto_put = true
+uploads_dir = "incoming"
+
+# Projects
+[projects.backend]
+path = "~/dev/acme/backend"
+worktrees_dir = ".worktrees"
+default_engine = "claude"
+worktree_base = "develop"
+
+[projects.frontend]
+path = "~/dev/acme/frontend"
+default_engine = "opencode"
+chat_id = -1001234567890
+
+# Engine configuration
+[codex]
+extra_args = ["-c", "notify=[]"]
+profile = "work"
+
+[claude]
+model = "claude-sonnet-4-5-20250929"
+allowed_tools = ["Bash", "Read", "Edit", "Write"]
+
+[opencode]
+model = "claude-sonnet"
+
+# Plugins
+[plugins]
+enabled = ["takopi-engine-custom"]
+
+[plugins.custom]
+api_key = "sk-..."
+```
+
+## Environment variables
+
+All configuration can be overridden via environment variables using the `TAKOPI__` prefix:
+
+```bash
+export TAKOPI__DEFAULT_ENGINE="claude"
+export TAKOPI__TRANSPORTS__TELEGRAM__BOT_TOKEN="123456:ABC-DEF..."
+export TAKOPI__TRANSPORTS__TELEGRAM__CHAT_ID="123456789"
+```
+
+<Info>
+Use double underscores (`__`) to separate nested configuration keys.
+</Info>

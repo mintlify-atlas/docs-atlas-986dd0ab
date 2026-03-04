@@ -1,0 +1,706 @@
+---
+title: Add a Runner
+description: Create custom engine runners for Takopi
+---
+
+This guide explains how to add a **new engine runner** to Takopi. A runner is the adapter between an engine-specific CLI and Takopi's normalized event model.
+
+<Info>
+If you're building an external plugin package, read [Write a Plugin](/reference/write-a-plugin) first.
+</Info>
+
+## What is a Runner?
+
+A runner translates engine-specific output into Takopi's normalized events:
+
+- `StartedEvent` - Session initialization
+- `ActionEvent` - Tool use, command execution, progress updates
+- `CompletedEvent` - Final result
+
+Takopi is designed so that adding a runner usually means **adding one new module** with no changes to the bridge, renderer, or CLI.
+
+## What "Done" Looks Like
+
+After adding a runner, you should be able to:
+
+<Steps>
+  <Step>
+    Run `takopi myengine` (CLI subcommand auto-registers)
+  </Step>
+  <Step>
+    Start a session and get a resume line like `` `myengine --resume <token>` ``
+  </Step>
+  <Step>
+    Reply to a bot message with that resume line to continue the session
+  </Step>
+  <Step>
+    See progress updates and always get a final completion event
+  </Step>
+</Steps>
+
+## Mental Model
+
+### 1. Takopi Owns the Domain Model
+
+Takopi's core types live in `takopi.api`. Runners **must not** invent new event types:
+
+- `ResumeToken(engine, value)`
+- `StartedEvent(engine, resume, title?, meta?)`
+- `ActionEvent(engine, action, phase, ok?, message?, level?)`
+- `CompletedEvent(engine, ok, answer, resume?, error?, usage?)`
+
+### 2. The Runner Contract
+
+Every run must produce events with these invariants:
+
+<Warning>
+**Required Invariants**
+
+- Exactly **one** `StartedEvent`
+- Exactly **one** `CompletedEvent`
+- `CompletedEvent` is the **last** event
+- `CompletedEvent.resume == StartedEvent.resume`
+
+These are validated in `tests/test_runner_contract.py`.
+</Warning>
+
+**Minimal viable runner:**
+
+```
+StartedEvent → CompletedEvent
+```
+
+Action events are optional but recommended for better UX.
+
+### 3. Resume Lines are Runner-Owned
+
+The runner controls:
+
+- `format_resume()` - How resume lines look in chat
+- `extract_resume()` - How to parse resume tokens from text
+- `is_resume_line()` - How to detect resume lines reliably
+
+This matters because Takopi's truncation logic preserves resume lines.
+
+## Step-by-Step: Add an Engine Runner
+
+We'll create an imaginary engine called **Acme** (`acme`) to demonstrate the patterns.
+
+### Step 1: Pick an Engine ID
+
+Choose a stable engine ID string. This becomes:
+
+- Config table name: `[acme]` in `takopi.toml`
+- CLI subcommand: `takopi acme`
+- Resume token engine: `ResumeToken.engine`
+
+Engine IDs must match:
+
+```regex
+^[a-z0-9_]{1,32}$
+```
+
+For Acme:
+- Engine ID: `"acme"`
+- Resume command: `` `acme --resume <token>` ``
+
+#### Write a Resume Regex
+
+```python
+import re
+
+_RESUME_RE = re.compile(
+    r"(?im)^\s*`?acme\s+--resume\s+(?P<token>[^`\s]+)`?\s*$"
+)
+```
+
+Why this pattern?
+
+- `(?im)` - Case-insensitive, multiline mode
+- `` `? `` - Optional backticks for inline code formatting
+- `(?P<token>...)` - Named capture group for the token
+
+### Step 2: Create Schema and Runner Modules
+
+For in-repo engines:
+
+```
+src/takopi/schemas/
+  acme.py          # ← new
+
+src/takopi/runners/
+  acme.py          # ← new
+```
+
+Add an entrypoint in `pyproject.toml`:
+
+```toml
+[project.entry-points."takopi.engine_backends"]
+acme = "takopi.runners.acme:BACKEND"
+```
+
+<Tip>
+For external plugins, use your package's `pyproject.toml` with the same entrypoint group.
+</Tip>
+
+### Step 3: Define the JSONL Schema
+
+Most CLIs emit JSONL. Use **msgspec** for fast, type-safe parsing:
+
+```python src/takopi/schemas/acme.py
+from __future__ import annotations
+
+from typing import Any, TypeAlias
+import msgspec
+
+class SessionStart(msgspec.Struct, tag="session.start", kw_only=True):
+    session_id: str
+    model: str | None = None
+
+class ToolUse(msgspec.Struct, tag="tool.use", kw_only=True):
+    id: str
+    name: str
+    input: dict[str, Any] | None = None
+
+class ToolResult(msgspec.Struct, tag="tool.result", kw_only=True):
+    tool_use_id: str
+    content: Any
+    is_error: bool | None = None
+
+class Final(msgspec.Struct, tag="final", kw_only=True):
+    session_id: str
+    ok: bool
+    answer: str | None = None
+    error: str | None = None
+
+AcmeEvent: TypeAlias = SessionStart | ToolUse | ToolResult | Final
+
+_DECODER = msgspec.json.Decoder(AcmeEvent)
+
+def decode_event(data: bytes | str) -> AcmeEvent:
+    return _DECODER.decode(data)
+```
+
+<Accordion title="Example: Codex Schema (Real)">
+```python
+# From takopi/schemas/codex.py
+class ThreadStarted(msgspec.Struct, tag="thread.started", kw_only=True):
+    thread_id: str
+
+class TurnStarted(msgspec.Struct, tag="turn.started", kw_only=True):
+    pass
+
+class TurnCompleted(msgspec.Struct, tag="turn.completed", kw_only=True):
+    usage: Usage
+
+class CommandExecutionItem(msgspec.Struct, tag="command_execution", kw_only=True):
+    id: str
+    command: str
+    exit_code: int | None
+    status: CommandExecutionStatus
+
+ThreadEvent: TypeAlias = ThreadStarted | TurnStarted | TurnCompleted | ...
+
+_DECODER = msgspec.json.Decoder(ThreadEvent)
+
+def decode_event(data: bytes) -> ThreadEvent:
+    return _DECODER.decode(data)
+```
+</Accordion>
+
+### Step 4: Translate Events to Takopi Events
+
+Create a pure translation function:
+
+```python src/takopi/runners/acme.py
+from dataclasses import dataclass, field
+from takopi.api import EventFactory, ResumeToken, TakopiEvent, Action
+from takopi.schemas import acme as acme_schema
+
+ENGINE = "acme"
+
+@dataclass
+class AcmeStreamState:
+    factory: EventFactory = field(default_factory=lambda: EventFactory(ENGINE))
+    pending_actions: dict[str, Action] = field(default_factory=dict)
+    last_assistant_text: str | None = None
+    note_seq: int = 0
+
+def translate_acme_event(
+    event: acme_schema.AcmeEvent,
+    *,
+    title: str,
+    state: AcmeStreamState,
+    factory: EventFactory,
+) -> list[TakopiEvent]:
+    match event:
+        case acme_schema.SessionStart(session_id=session_id, model=model):
+            if not session_id:
+                return []
+            event_title = str(model) if model else title
+            token = ResumeToken(engine=ENGINE, value=session_id)
+            return [factory.started(token, title=event_title)]
+
+        case acme_schema.ToolUse(id=tool_id, name=name, input=tool_input):
+            if not tool_id:
+                return []
+            tool_input = tool_input or {}
+            kind = "command" if name == "Bash" else "tool"
+            title = name or "tool"
+
+            action = Action(
+                id=tool_id,
+                kind=kind,
+                title=title,
+                detail={"name": name, "input": tool_input},
+            )
+            state.pending_actions[action.id] = action
+            return [
+                factory.action_started(
+                    action_id=action.id,
+                    kind=action.kind,
+                    title=action.title,
+                    detail=action.detail,
+                )
+            ]
+
+        case acme_schema.ToolResult(
+            tool_use_id=tool_use_id, content=content, is_error=is_error
+        ):
+            if not tool_use_id:
+                return []
+            action = state.pending_actions.pop(tool_use_id, None)
+            if action is None:
+                action = Action(
+                    id=tool_use_id,
+                    kind="tool",
+                    title="tool result",
+                    detail={},
+                )
+
+            result_text = str(content) if content else ""
+            detail = dict(action.detail)
+            detail.update({
+                "result_preview": result_text,
+                "is_error": bool(is_error)
+            })
+
+            return [
+                factory.action_completed(
+                    action_id=action.id,
+                    kind=action.kind,
+                    title=action.title,
+                    ok=not bool(is_error),
+                    detail=detail,
+                )
+            ]
+
+        case acme_schema.Final(session_id=session_id, ok=ok, answer=answer, error=error):
+            answer = answer or ""
+            if ok and not answer and state.last_assistant_text:
+                answer = state.last_assistant_text
+
+            resume = (
+                ResumeToken(engine=ENGINE, value=session_id) if session_id else None
+            )
+
+            if ok:
+                return [factory.completed_ok(answer=answer, resume=resume)]
+
+            error_text = str(error) if error else "acme run failed"
+            return [
+                factory.completed_error(
+                    error=error_text,
+                    answer=answer,
+                    resume=resume,
+                )
+            ]
+
+        case _:
+            return []
+```
+
+<Tip>
+Make the translator a **pure function** so you can unit test it without spawning subprocesses.
+</Tip>
+
+### Step 5: Implement the Runner Class
+
+Combine `ResumeTokenMixin` and `JsonlSubprocessRunner`:
+
+```python src/takopi/runners/acme.py
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from takopi.api import (
+    EngineBackend,
+    EngineConfig,
+    JsonlSubprocessRunner,
+    ResumeTokenMixin,
+    ResumeToken,
+    Runner,
+    TakopiEvent,
+)
+from takopi.schemas import acme as acme_schema
+
+ENGINE = "acme"
+_RESUME_RE = re.compile(
+    r"(?im)^\s*`?acme\s+--resume\s+(?P<token>[^`\s]+)`?\s*$"
+)
+
+@dataclass
+class AcmeRunner(ResumeTokenMixin, JsonlSubprocessRunner):
+    engine: str = ENGINE
+    resume_re: re.Pattern[str] = _RESUME_RE
+
+    acme_cmd: str = "acme"
+    model: str | None = None
+    allowed_tools: list[str] | None = None
+    session_title: str = "acme"
+
+    def format_resume(self, token: ResumeToken) -> str:
+        if token.engine != ENGINE:
+            raise RuntimeError(f"resume token is for engine {token.engine!r}")
+        return f"`acme --resume {token.value}`"
+
+    def command(self) -> str:
+        return self.acme_cmd
+
+    def build_args(
+        self,
+        prompt: str,
+        resume: ResumeToken | None,
+        *,
+        state: Any,
+    ) -> list[str]:
+        args = ["--output-format", "stream-json", "--verbose"]
+        if resume is not None:
+            args.extend(["--resume", resume.value])
+        if self.model is not None:
+            args.extend(["--model", str(self.model)])
+        if self.allowed_tools:
+            args.extend(["--allowed-tools", ",".join(self.allowed_tools)])
+        return args
+
+    def stdin_payload(
+        self,
+        prompt: str,
+        resume: ResumeToken | None,
+        *,
+        state: Any,
+    ) -> bytes | None:
+        return prompt.encode()
+
+    def new_state(self, prompt: str, resume: ResumeToken | None) -> AcmeStreamState:
+        return AcmeStreamState()
+
+    def decode_jsonl(
+        self,
+        *,
+        line: bytes,
+    ) -> acme_schema.AcmeEvent | None:
+        return acme_schema.decode_event(line)
+
+    def translate(
+        self,
+        data: acme_schema.AcmeEvent,
+        *,
+        state: AcmeStreamState,
+        resume: ResumeToken | None,
+        found_session: ResumeToken | None,
+    ) -> list[TakopiEvent]:
+        return translate_acme_event(
+            data,
+            title=self.session_title,
+            state=state,
+            factory=state.factory,
+        )
+```
+
+### Step 6: Add Backend and Builder
+
+```python src/takopi/runners/acme.py
+def build_runner(config: EngineConfig, _config_path: Path) -> Runner:
+    acme_cmd = "acme"
+    model = config.get("model")
+    allowed_tools = config.get("allowed_tools")
+    title = str(model) if model is not None else "acme"
+
+    return AcmeRunner(
+        acme_cmd=acme_cmd,
+        model=model,
+        allowed_tools=allowed_tools,
+        session_title=title,
+    )
+
+BACKEND = EngineBackend(
+    id="acme",
+    build_runner=build_runner,
+    cli_cmd="acme",
+    install_cmd="npm install -g @acme/acme-cli",
+)
+```
+
+<Note>
+Because engine backends are auto-discovered via entrypoints, you don't need to register the runner elsewhere.
+</Note>
+
+### Step 7: Add Tests
+
+A good runner PR contains three types of tests:
+
+#### 1. Resume Parsing Tests
+
+```python tests/test_acme_runner.py
+import pytest
+from takopi.runners.acme import AcmeRunner, ENGINE
+from takopi.api import ResumeToken
+
+def test_acme_resume_format_and_extract():
+    runner = AcmeRunner()
+    token = ResumeToken(engine=ENGINE, value="acme_session_123")
+
+    # Format
+    formatted = runner.format_resume(token)
+    assert formatted == "`acme --resume acme_session_123`"
+
+    # Extract
+    extracted = runner.extract_resume(formatted)
+    assert extracted == token
+
+    # Ignores other engines
+    other_token = runner.extract_resume("`codex resume abc123`")
+    assert other_token is None
+```
+
+#### 2. Translation Unit Tests
+
+```python tests/test_acme_translation.py
+import pytest
+from takopi.runners.acme import translate_acme_event, AcmeStreamState, ENGINE
+from takopi.api import EventFactory, StartedEvent, ActionEvent, CompletedEvent
+from takopi.schemas.acme import SessionStart, ToolUse, Final
+
+def test_translate_session_start():
+    factory = EventFactory(ENGINE)
+    state = AcmeStreamState(factory=factory)
+
+    events = translate_acme_event(
+        SessionStart(session_id="abc123", model="acme-large"),
+        title="acme",
+        state=state,
+        factory=factory,
+    )
+
+    assert len(events) == 1
+    assert isinstance(events[0], StartedEvent)
+    assert events[0].resume.engine == ENGINE
+    assert events[0].resume.value == "abc123"
+
+def test_translate_tool_use():
+    factory = EventFactory(ENGINE)
+    state = AcmeStreamState(factory=factory)
+
+    events = translate_acme_event(
+        ToolUse(id="tool_1", name="Bash", input={"command": "ls"}),
+        title="acme",
+        state=state,
+        factory=factory,
+    )
+
+    assert len(events) == 1
+    assert isinstance(events[0], ActionEvent)
+    assert events[0].phase == "started"
+    assert events[0].action.kind == "command"
+```
+
+#### 3. Integration Tests with Fixtures
+
+Create JSONL fixtures:
+
+```json tests/fixtures/acme_stream_success.jsonl
+{"type":"session.start","session_id":"acme_01","model":"acme-large"}
+{"type":"tool.use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}
+{"type":"tool.result","tool_use_id":"toolu_1","content":"file1.txt","is_error":false}
+{"type":"final","session_id":"acme_01","ok":true,"answer":"Task completed."}
+```
+
+Test with fixtures:
+
+```python tests/test_acme_fixtures.py
+import pytest
+from pathlib import Path
+from takopi.runners.acme import translate_acme_event, AcmeStreamState, ENGINE
+from takopi.api import EventFactory, StartedEvent, CompletedEvent
+from takopi.schemas.acme import decode_event
+
+def test_acme_success_fixture():
+    fixture = Path(__file__).parent / "fixtures" / "acme_stream_success.jsonl"
+    lines = fixture.read_text().strip().split("\n")
+
+    factory = EventFactory(ENGINE)
+    state = AcmeStreamState(factory=factory)
+    all_events = []
+
+    for line in lines:
+        event_data = decode_event(line)
+        events = translate_acme_event(
+            event_data,
+            title="acme",
+            state=state,
+            factory=factory,
+        )
+        all_events.extend(events)
+
+    # Validate contract
+    started_events = [e for e in all_events if isinstance(e, StartedEvent)]
+    completed_events = [e for e in all_events if isinstance(e, CompletedEvent)]
+
+    assert len(started_events) == 1
+    assert len(completed_events) == 1
+    assert started_events[0].resume == completed_events[0].resume
+    assert all_events[-1] == completed_events[0]
+```
+
+## Common Pitfalls
+
+<Warning>
+**StartedEvent Arrives Too Late**
+
+If you wait until the end to emit `StartedEvent`, Takopi can't acquire the per-session lock early, and another task might resume the same session concurrently.
+
+✅ **Fix:** Emit `StartedEvent` immediately when you learn the session ID.
+</Warning>
+
+<Warning>
+**Multiple Completion Events**
+
+Some CLIs emit multiple "final-ish" events. Decide which one becomes Takopi's `CompletedEvent`.
+
+✅ **Fix:** `JsonlSubprocessRunner` stops reading after the first `CompletedEvent`.
+</Warning>
+
+<Warning>
+**Missing Completion Event**
+
+The CLI exits without emitting a final event.
+
+✅ **Fix:** Override `stream_end_events()` to emit a synthetic `CompletedEvent`:
+
+```python
+def stream_end_events(
+    self,
+    *,
+    resume: ResumeToken | None,
+    found_session: ResumeToken | None,
+    state: AcmeStreamState,
+) -> list[TakopiEvent]:
+    message = "acme finished without a result event"
+    resume_for_completed = found_session or resume
+    return [
+        state.factory.completed_error(
+            error=message,
+            answer=state.last_assistant_text or "",
+            resume=resume_for_completed,
+        )
+    ]
+```
+</Warning>
+
+<Warning>
+**Resume Line Gets Truncated**
+
+Ensure `is_resume_line()` matches your `format_resume()` output. Takopi preserves resume lines during truncation.
+
+✅ **Fix:** Test resume line detection:
+
+```python
+def test_is_resume_line():
+    runner = AcmeRunner()
+    assert runner.is_resume_line("`acme --resume abc123`")
+    assert runner.is_resume_line("acme --resume abc123")
+    assert not runner.is_resume_line("codex resume abc123")
+```
+</Warning>
+
+## Optional: Enhanced Error Handling
+
+For robust integrations, override these methods:
+
+```python
+def process_error_events(
+    self,
+    rc: int,
+    *,
+    resume: ResumeToken | None,
+    found_session: ResumeToken | None,
+    state: AcmeStreamState,
+) -> list[TakopiEvent]:
+    """Handle non-zero exit codes."""
+    message = f"acme failed (rc={rc})"
+    resume_for_completed = found_session or resume
+    return [
+        self.note_event(message, state=state, ok=False),
+        state.factory.completed_error(
+            error=message,
+            resume=resume_for_completed,
+        ),
+    ]
+
+def decode_error_events(
+    self,
+    *,
+    raw: str,
+    line: str,
+    error: Exception,
+    state: AcmeStreamState,
+) -> list[TakopiEvent]:
+    """Handle msgspec decode errors."""
+    if isinstance(error, msgspec.DecodeError):
+        self.get_logger().warning(
+            "jsonl.msgspec.invalid",
+            error=str(error),
+        )
+        return []  # Skip invalid lines
+    return super().decode_error_events(
+        raw=raw, line=line, error=error, state=state
+    )
+```
+
+## Final Checklist
+
+Before calling your runner "done":
+
+- [ ] `takopi acme` appears automatically
+- [ ] `format_resume()` matches `extract_resume()` and `is_resume_line()`
+- [ ] Translation emits exactly one `StartedEvent` and one `CompletedEvent`
+- [ ] `CompletedEvent.resume` matches `StartedEvent.resume`
+- [ ] rc != 0 produces a failure `CompletedEvent`
+- [ ] "no final event" produces a failure `CompletedEvent`
+- [ ] Tests cover resume parsing and at least one translation fixture
+
+## Real-World Examples
+
+Study these production runners for patterns:
+
+<CardGroup cols={2}>
+  <Card title="Claude Runner" icon="code" href="https://github.com/takopi/takopi/blob/main/src/takopi/runners/claude.py">
+    Full-featured runner with msgspec, session management, and comprehensive error handling
+  </Card>
+  <Card title="Codex Runner" icon="code" href="https://github.com/takopi/takopi/blob/main/src/takopi/runners/codex.py">
+    Complex multi-turn runner with state tracking and custom action types
+  </Card>
+</CardGroup>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Plugin API Reference" icon="book" href="/reference/plugin-api">
+    Complete API documentation for all plugin types
+  </Card>
+  <Card title="Write a Plugin" icon="pen" href="/reference/write-a-plugin">
+    Create transport and command plugins
+  </Card>
+</CardGroup>

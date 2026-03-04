@@ -1,0 +1,220 @@
+---
+title: takopi init
+description: Register a repository as a Takopi project
+---
+
+The `takopi init` command registers the current repository as a Takopi project, making it accessible via a custom alias in chat messages.
+
+## Usage
+
+```bash
+takopi init [ALIAS] [OPTIONS]
+```
+
+## Arguments
+
+<ParamField path="alias" type="string">
+  Project alias used as `/alias` in messages.
+  
+  If not provided, you'll be prompted interactively. The default suggestion is based on the directory name (with `.git` suffix removed if present).
+</ParamField>
+
+## Options
+
+<ParamField path="--default" type="boolean" default="false">
+  Set this project as the `default_project` in your config.
+  
+  The default project is used when no specific project is mentioned in a message.
+</ParamField>
+
+## Behavior
+
+### Project Registration
+
+When you run `takopi init`, the command:
+
+1. Detects if you're in a Git repository and uses the main worktree root
+2. Prompts for a project alias (or uses the provided one)
+3. Validates that the alias doesn't conflict with:
+   - Engine IDs (codex, claude, openai, gemini, etc.)
+   - Reserved chat commands (cancel, file, new, agent, model, etc.)
+4. Detects the default Git branch (main, master, etc.) for worktree operations
+5. Saves the project configuration to `~/.config/takopi/config.toml`
+
+### Configuration Created
+
+The command adds an entry to the `[projects]` table:
+
+```toml
+[projects.myproject]
+path = "/home/user/repos/myproject"
+worktrees_dir = ".worktrees"
+default_engine = "codex"
+worktree_base = "main"
+```
+
+<Info>
+The `worktree_base` is automatically detected from your Git configuration and represents the branch that worktrees will be created from.
+</Info>
+
+### Overwriting Projects
+
+If a project with the same alias already exists, you'll be prompted to confirm overwriting it:
+
+```bash
+$ takopi init myproject
+project 'myproject' already exists, overwrite? [y/N]:
+```
+
+## Examples
+
+### Basic Usage
+
+Initialize the current directory with an interactive prompt:
+
+```bash
+cd /path/to/my-repo
+takopi init
+# Prompt: project alias [my-repo]:
+```
+
+### With Explicit Alias
+
+Provide the alias directly:
+
+```bash
+cd /path/to/my-repo
+takopi init myapp
+# Output: saved project 'myapp' to ~/.config/takopi/config.toml
+```
+
+### Set as Default Project
+
+Make this project the default:
+
+```bash
+takopi init myapp --default
+```
+
+This sets `default_project = "myapp"` in your config, so messages without a specific project reference will use this project.
+
+### Multiple Projects
+
+You can register multiple projects:
+
+```bash
+cd ~/repos/frontend
+takopi init frontend
+
+cd ~/repos/backend
+takopi init backend --default
+
+cd ~/repos/mobile
+takopi init mobile
+```
+
+Then use them in chat with `/frontend`, `/backend`, or `/mobile`.
+
+## Validation Rules
+
+### Alias Requirements
+
+- Cannot be empty
+- Must not match engine IDs (case-insensitive)
+- Must not match reserved commands (case-insensitive)
+
+### Reserved Names
+
+**Engine IDs:** Any installed engine backend (built-in or plugin)
+
+**Reserved Commands:**
+- CLI: `config`, `doctor`, `init`, `plugins`
+- Chat: `cancel`, `file`, `new`, `agent`, `model`, `reasoning`, `trigger`, `topic`, `ctx`
+
+### Invalid Examples
+
+```bash
+# ❌ Conflicts with engine ID
+takopi init claude
+# Error: Invalid project alias 'claude'; aliases must not match engine ids.
+
+# ❌ Conflicts with reserved command
+takopi init cancel
+# Error: Invalid project alias 'cancel'; aliases must not match reserved commands.
+
+# ❌ Empty alias
+takopi init ""
+# Error: project alias cannot be empty
+```
+
+### Valid Examples
+
+```bash
+# ✅ Valid aliases
+takopi init myproject
+takopi init frontend
+takopi init api-server
+takopi init mobile_app
+```
+
+## Git Worktree Detection
+
+Takopi automatically detects Git worktrees and configuration:
+
+- Uses the **main worktree root** if you're in a worktree
+- Detects the default branch name from Git configuration
+- Creates `.worktrees` directory for isolated branches
+
+<Tip>
+If you're not in a Git repository, the current directory is used as the project path.
+</Tip>
+
+## Configuration File Location
+
+Projects are saved to your Takopi config file:
+
+```bash
+~/.config/takopi/config.toml
+```
+
+Use `takopi config path` to see the exact location on your system.
+
+## After Initialization
+
+Once initialized, you can reference the project in Telegram messages:
+
+```
+/myproject implement a new login feature
+```
+
+Or if it's set as the default project, just send:
+
+```
+implement a new login feature
+```
+
+## Related Commands
+
+- [`takopi config get projects.myproject`](/reference/cli/config) - View project settings
+- [`takopi config set projects.myproject.default_engine`](/reference/cli/config) - Change project engine
+- [`takopi config unset projects.myproject`](/reference/cli/config) - Remove a project
+- [`takopi doctor`](/reference/cli/doctor) - Verify configuration
+
+## Common Issues
+
+### Config Migrations
+
+If your config file uses an older format, `takopi init` automatically applies migrations before adding the new project.
+
+### Permission Errors
+
+If you get permission errors, ensure the config directory is writable:
+
+```bash
+mkdir -p ~/.config/takopi
+chmod 755 ~/.config/takopi
+```
+
+### Plugin Allowlist
+
+If you have a `plugins.enabled` allowlist configured, only enabled engines are available for validation. Use `takopi plugins` to see which engines are active.

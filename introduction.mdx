@@ -1,0 +1,300 @@
+---
+title: Takopi Documentation
+description: Control coding agents from anywhere with Telegram
+mode: custom
+---
+
+<div className="relative overflow-hidden bg-gradient-to-br from-[#49131f] via-[#9e4e64] to-[#49131f] dark:from-[#0f1117] dark:via-[#49131f] dark:to-[#1a1d27] py-20">
+  <div className="absolute inset-0 bg-[url('/grid.svg')] bg-center [mask-image:linear-gradient(180deg,white,rgba(255,255,255,0))]"></div>
+  <div className="relative max-w-7xl mx-auto px-6 sm:px-8 lg:px-12">
+    <div className="grid lg:grid-cols-12 gap-12 items-center">
+      <div className="lg:col-span-7">
+        <h1 className="text-4xl sm:text-5xl lg:text-6xl font-bold text-white mb-6">
+          Run coding agents from Telegram
+        </h1>
+        <p className="text-lg sm:text-xl text-white/90 max-w-2xl mb-8">
+          Takopi bridges Claude, Codex, OpenCode, and Pi to Telegram. Send tasks from anywhere, watch progress stream live, and resume sessions in chat or terminal.
+        </p>
+        <div className="flex flex-wrap gap-4">
+          <a
+            href="/quickstart"
+            className="inline-flex items-center px-6 py-3 rounded-lg bg-white text-[#49131f] font-semibold hover:bg-white/90 transition-colors"
+          >
+            Get Started
+            <svg className="ml-2 w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
+            </svg>
+          </a>
+          <a
+            href="/reference/architecture"
+            className="inline-flex items-center px-6 py-3 rounded-lg border-2 border-white/30 bg-white/10 text-white font-semibold hover:bg-white/20 transition-colors"
+          >
+            Architecture
+          </a>
+        </div>
+      </div>
+      <div className="lg:col-span-5 hidden lg:block">
+        <div className="relative">
+          <div className="absolute inset-0 bg-gradient-to-r from-[#fa9ab2] to-[#9e4e64] rounded-2xl blur-3xl opacity-20"></div>
+          <div className="relative bg-[#1a1d27]/80 dark:bg-[#1a1d27] backdrop-blur-sm border border-white/10 rounded-2xl p-6 font-mono text-sm">
+            <div className="flex items-center gap-2 mb-4">
+              <div className="w-3 h-3 rounded-full bg-red-500"></div>
+              <div className="w-3 h-3 rounded-full bg-yellow-500"></div>
+              <div className="w-3 h-3 rounded-full bg-green-500"></div>
+            </div>
+            <div className="space-y-2 text-gray-300">
+              <div className="text-[#fa9ab2]">$ takopi</div>
+              <div className="text-gray-400"># Send a message in Telegram...</div>
+              <div className="mt-4 p-3 bg-[#0f1117] rounded border border-white/5">
+                <div className="text-[#9e4e64]">🐙 Takopi</div>
+                <div className="text-sm text-gray-300 mt-2">fix the login bug in auth.py</div>
+              </div>
+              <div className="mt-2 text-gray-400"># Watch it stream live...</div>
+              <div className="text-[#fa9ab2]">✓ Reading auth.py</div>
+              <div className="text-[#fa9ab2]">✓ Editing auth.py:42</div>
+              <div className="text-green-400">✓ Completed</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div className="mt-16 mb-16 max-w-5xl mx-auto px-6">
+  <div className="text-center mb-12">
+    <h2 className="text-3xl font-bold text-gray-900 dark:text-white mb-4">
+      Get started in minutes
+    </h2>
+    <p className="text-lg text-gray-600 dark:text-gray-400">
+      Install Takopi and connect your first agent
+    </p>
+  </div>
+
+  <Steps>
+    <Step title="Install Takopi">
+      Install via uv (requires Python 3.14+):
+
+      ```bash
+      uv tool install -U takopi
+      ```
+
+      Make sure you have at least one agent CLI on your PATH: `codex`, `claude`, `opencode`, or `pi`.
+    </Step>
+
+    <Step title="Run onboarding">
+      Start the interactive setup wizard:
+
+      ```bash
+      takopi
+      ```
+
+      The wizard will guide you through:
+      - Creating a Telegram bot via @BotFather
+      - Choosing a workflow (assistant, workspace, or handoff)
+      - Connecting your chat
+      - Selecting a default engine
+    </Step>
+
+    <Step title="Send your first task">
+      Navigate to a project directory and start Takopi:
+
+      ```bash
+      cd ~/dev/my-project
+      takopi
+      ```
+
+      Then send a message to your bot in Telegram. Takopi will run the agent and stream progress back to you.
+
+      <Tip>
+        Prefix messages with `/codex`, `/claude`, `/opencode`, or `/pi` to choose a specific engine.
+      </Tip>
+    </Step>
+
+    <Step title="Register a project">
+      Register your project so you can target it from anywhere:
+
+      ```bash
+      takopi init my-project
+      ```
+
+      Now you can run agents on this project from any directory:
+
+      ```
+      /my-project add user authentication
+      ```
+    </Step>
+  </Steps>
+</div>
+
+<div className="mt-16 mb-16 max-w-5xl mx-auto px-6">
+  <div className="text-center mb-12">
+    <h2 className="text-3xl font-bold text-gray-900 dark:text-white mb-4">
+      Core capabilities
+    </h2>
+    <p className="text-lg text-gray-600 dark:text-gray-400">
+      Everything you need to work with coding agents from anywhere
+    </p>
+  </div>
+
+  <CardGroup cols={2}>
+    <Card title="Multi-engine support" icon="rocket" href="/tutorials/multi-engine">
+      Switch between Claude, Codex, OpenCode, and Pi agents on the fly with engine directives.
+    </Card>
+    <Card title="Projects & worktrees" icon="folder-tree" href="/features/projects">
+      Manage multiple repos and run agents on feature branches in dedicated git worktrees.
+    </Card>
+    <Card title="Stateless resume" icon="rotate" href="/features/chat-sessions">
+      Continue conversations in chat or copy the resume line to pick up in your terminal.
+    </Card>
+    <Card title="Progress streaming" icon="chart-line" href="/quickstart">
+      Watch commands, tool calls, file changes, and elapsed time stream in real-time.
+    </Card>
+    <Card title="File transfer" icon="file-arrow-up" href="/features/file-transfer">
+      Send files to the repo or fetch files and directories back to Telegram.
+    </Card>
+    <Card title="Voice notes" icon="microphone" href="/features/voice-notes">
+      Send voice notes to your bot and Takopi will transcribe and run them.
+    </Card>
+    <Card title="Topics & routing" icon="comments" href="/features/topics">
+      Map Telegram group topics to repo/branch contexts for organized team workflows.
+    </Card>
+    <Card title="Plugin system" icon="plug" href="/advanced/plugins">
+      Extend Takopi with custom engines, transports, and commands via entrypoints.
+    </Card>
+  </CardGroup>
+</div>
+
+<div className="mt-16 mb-16 max-w-5xl mx-auto px-6">
+  <div className="text-center mb-12">
+    <h2 className="text-3xl font-bold text-gray-900 dark:text-white mb-4">
+      Choose your workflow
+    </h2>
+    <p className="text-lg text-gray-600 dark:text-gray-400">
+      Takopi adapts to how you work
+    </p>
+  </div>
+
+  <div className="grid md:grid-cols-3 gap-6">
+    <a href="/advanced/workflows" className="group block rounded-2xl border border-gray-200 dark:border-[#27272a] hover:border-[#49131f] dark:hover:border-[#fa9ab2] transition-colors overflow-hidden no-underline">
+      <div className="p-6">
+        <div className="w-12 h-12 rounded-lg bg-[#49131f]/10 dark:bg-[#fa9ab2]/10 flex items-center justify-center mb-4">
+          <svg className="w-6 h-6 text-[#49131f] dark:text-[#fa9ab2]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
+          </svg>
+        </div>
+        <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
+          Assistant
+        </h3>
+        <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+          Ongoing chat with auto-resume. Best for solo work and natural conversation flow.
+        </p>
+        <div className="flex items-center text-sm font-medium text-[#49131f] dark:text-[#fa9ab2] group-hover:translate-x-1 transition-transform">
+          Learn more
+          <svg className="ml-1 w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+          </svg>
+        </div>
+      </div>
+    </a>
+
+    <a href="/advanced/workflows" className="group block rounded-2xl border border-gray-200 dark:border-[#27272a] hover:border-[#49131f] dark:hover:border-[#fa9ab2] transition-colors overflow-hidden no-underline">
+      <div className="p-6">
+        <div className="w-12 h-12 rounded-lg bg-[#49131f]/10 dark:bg-[#fa9ab2]/10 flex items-center justify-center mb-4">
+          <svg className="w-6 h-6 text-[#49131f] dark:text-[#fa9ab2]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+          </svg>
+        </div>
+        <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
+          Workspace
+        </h3>
+        <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+          Forum topics bound to projects and branches. Best for teams and multi-repo workflows.
+        </p>
+        <div className="flex items-center text-sm font-medium text-[#49131f] dark:text-[#fa9ab2] group-hover:translate-x-1 transition-transform">
+          Learn more
+          <svg className="ml-1 w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+          </svg>
+        </div>
+      </div>
+    </a>
+
+    <a href="/advanced/workflows" className="group block rounded-2xl border border-gray-200 dark:border-[#27272a] hover:border-[#49131f] dark:hover:border-[#fa9ab2] transition-colors overflow-hidden no-underline">
+      <div className="p-6">
+        <div className="w-12 h-12 rounded-lg bg-[#49131f]/10 dark:bg-[#fa9ab2]/10 flex items-center justify-center mb-4">
+          <svg className="w-6 h-6 text-[#49131f] dark:text-[#fa9ab2]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+          </svg>
+        </div>
+        <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
+          Handoff
+        </h3>
+        <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+          Reply-to-continue with terminal resume lines. Best for explicit control and terminal-first workflows.
+        </p>
+        <div className="flex items-center text-sm font-medium text-[#49131f] dark:text-[#fa9ab2] group-hover:translate-x-1 transition-transform">
+          Learn more
+          <svg className="ml-1 w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+          </svg>
+        </div>
+      </div>
+    </a>
+  </div>
+</div>
+
+<div className="mt-16 mb-16 max-w-5xl mx-auto px-6">
+  <div className="text-center mb-12">
+    <h2 className="text-3xl font-bold text-gray-900 dark:text-white mb-4">
+      Explore the documentation
+    </h2>
+    <p className="text-lg text-gray-600 dark:text-gray-400">
+      Learn how to get the most out of Takopi
+    </p>
+  </div>
+
+  <CardGroup cols={3}>
+    <Card title="Installation" icon="download" href="/tutorials/installation">
+      Step-by-step guide to installing and configuring Takopi
+    </Card>
+    <Card title="CLI Commands" icon="terminal" href="/reference/cli/overview">
+      Complete reference for all Takopi commands and options
+    </Card>
+    <Card title="Configuration" icon="gear" href="/reference/configuration">
+      Configure engines, projects, and transport settings
+    </Card>
+    <Card title="Directives" icon="message-code" href="/reference/directives">
+      Control routing with engine, project, and branch directives
+    </Card>
+    <Card title="Write a plugin" icon="puzzle-piece" href="/reference/write-a-plugin">
+      Extend Takopi with custom engines, transports, and commands
+    </Card>
+    <Card title="Architecture" icon="sitemap" href="/reference/architecture">
+      Understand how Takopi works under the hood
+    </Card>
+  </CardGroup>
+</div>
+
+<div className="mt-20 mb-16 max-w-5xl mx-auto px-6">
+  <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#49131f] to-[#9e4e64] p-12 text-center">
+    <div className="absolute inset-0 bg-[url('/grid.svg')] bg-center opacity-10"></div>
+    <div className="relative">
+      <h2 className="text-3xl font-bold text-white mb-4">
+        Ready to get started?
+      </h2>
+      <p className="text-lg text-white/90 mb-8 max-w-2xl mx-auto">
+        Install Takopi and run your first agent in under 5 minutes
+      </p>
+      <a
+        href="/quickstart"
+        className="inline-flex items-center px-6 py-3 rounded-lg bg-white text-[#49131f] font-semibold hover:bg-white/90 transition-colors"
+      >
+        Get Started
+        <svg className="ml-2 w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
+        </svg>
+      </a>
+    </div>
+  </div>
+</div>

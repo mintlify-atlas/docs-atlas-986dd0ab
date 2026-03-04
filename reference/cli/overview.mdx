@@ -1,0 +1,204 @@
+---
+title: CLI Overview
+description: Introduction to the Takopi command-line interface
+---
+
+The Takopi CLI provides commands for managing your Telegram bridge for coding agents. It includes project initialization, configuration management, diagnostics, and plugin management.
+
+## Installation
+
+The `takopi` command is available after installing the package:
+
+```bash
+pip install takopi
+```
+
+## Basic Usage
+
+```bash
+takopi --help
+```
+
+## Available Commands
+
+The Takopi CLI provides the following commands:
+
+- `takopi init` - Register a repository as a Takopi project
+- `takopi config` - Read and modify configuration
+- `takopi doctor` - Run configuration checks
+- `takopi plugins` - List and validate installed plugins
+- `takopi [engine]` - Run with a specific engine backend
+
+## Global Options
+
+These options are available for the main `takopi` command and engine-specific commands:
+
+<ParamField path="--version" type="boolean" default="false">
+  Show the version and exit.
+</ParamField>
+
+<ParamField path="--final-notify" type="boolean" default="true">
+  Send the final response as a new message (not an edit).
+  
+  Use `--no-final-notify` to disable.
+</ParamField>
+
+<ParamField path="--onboard" type="boolean" default="false">
+  Run the interactive setup wizard before starting.
+  
+  Requires a TTY (interactive terminal).
+</ParamField>
+
+<ParamField path="--transport" type="string">
+  Override the transport backend id.
+  
+  By default, uses the `transport` setting from your config file, or `telegram` if not configured.
+</ParamField>
+
+<ParamField path="--debug" type="boolean" default="false">
+  Log engine JSONL, Telegram requests, and rendered messages.
+  
+  Sets `TAKOPI_LOG_FILE=debug.log` if not already set.
+</ParamField>
+
+## Engine-Specific Commands
+
+Takopi dynamically generates commands for each available engine backend. These commands run the bot with a specific engine, overriding your `default_engine` configuration.
+
+### Built-in Engines
+
+The following engines are built into Takopi:
+
+- `takopi codex` - Run with the Codex engine
+- `takopi claude` - Run with the Claude engine
+- `takopi openai` - Run with the OpenAI engine
+- `takopi gemini` - Run with the Gemini engine
+
+### Plugin Engines
+
+Additional engines can be installed as plugins. Use `takopi plugins` to see all available engines.
+
+### Usage
+
+```bash
+# Run with Claude engine
+takopi claude
+
+# Run with Claude engine in debug mode
+takopi claude --debug
+
+# Run with Claude engine and custom transport
+takopi claude --transport telegram
+```
+
+All engine commands support the same global options as the main `takopi` command.
+
+## Common Patterns
+
+### First-Time Setup
+
+```bash
+# Run interactive onboarding
+takopi --onboard
+
+# Initialize a project
+cd /path/to/repo
+takopi init myproject
+
+# Set as default project
+takopi init myproject --default
+```
+
+### Running the Bot
+
+```bash
+# Run with default settings
+takopi
+
+# Run with specific engine
+takopi claude
+
+# Run with debug logging
+takopi --debug
+```
+
+### Configuration Management
+
+```bash
+# View all settings
+takopi config list
+
+# Get a specific value
+takopi config get default_engine
+
+# Set a value
+takopi config set default_engine claude
+
+# Remove a value
+takopi config unset plugins.enabled
+```
+
+### Diagnostics
+
+```bash
+# Check configuration
+takopi doctor
+
+# List installed plugins
+takopi plugins
+
+# Validate plugins on load
+takopi plugins --load
+```
+
+## Reserved Commands
+
+The following command names are reserved and cannot be used as engine IDs or project aliases:
+
+**CLI Commands:** `config`, `doctor`, `init`, `plugins`
+
+**Chat Commands:** `cancel`, `file`, `new`, `agent`, `model`, `reasoning`, `trigger`, `topic`, `ctx`
+
+## Exit Codes
+
+The Takopi CLI uses the following exit codes:
+
+- `0` - Success
+- `1` - General error (configuration error, setup failure, etc.)
+- `2` - Configuration validation error
+- `130` - Interrupted by user (Ctrl+C)
+
+## Environment Variables
+
+<ParamField path="TAKOPI_NO_INTERACTIVE" type="string">
+  Disable interactive prompts when set to any value.
+</ParamField>
+
+<ParamField path="TAKOPI_LOG_FILE" type="string">
+  Path to log file for debug output.
+  
+  Automatically set to `debug.log` when using `--debug`.
+</ParamField>
+
+<ParamField path="OPENAI_API_KEY" type="string">
+  OpenAI API key for voice transcription.
+  
+  Used as fallback if `voice_transcription_api_key` is not set in config.
+</ParamField>
+
+## Configuration File Location
+
+By default, Takopi stores configuration at:
+
+```
+~/.config/takopi/config.toml
+```
+
+Use `takopi config path` to see the resolved path on your system.
+
+## Next Steps
+
+- [Initialize a project](/reference/cli/init)
+- [Configure settings](/reference/cli/config)
+- [Run diagnostics](/reference/cli/doctor)
+- [Manage plugins](/reference/cli/plugins)

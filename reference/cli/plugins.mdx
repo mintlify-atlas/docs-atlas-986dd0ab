@@ -1,0 +1,406 @@
+---
+title: takopi plugins
+description: List and validate installed Takopi plugins
+---
+
+The `takopi plugins` command lists all discovered plugins and optionally validates them by loading them.
+
+## Usage
+
+```bash
+takopi plugins [OPTIONS]
+```
+
+## Options
+
+<ParamField path="--load" type="boolean" default="false">
+  Load plugins to validate and surface import errors.
+  
+  Use `--no-load` to skip loading (default behavior).
+</ParamField>
+
+## What Are Plugins?
+
+Takopi uses a plugin system to extend functionality. Plugins can provide:
+
+- **Engine backends** - New AI/LLM engines (e.g., Anthropic, OpenAI, custom models)
+- **Transport backends** - New communication methods (e.g., Discord, Slack, custom protocols)
+- **Command backends** - Custom commands accessible in chat (e.g., `/custom-command`)
+
+Plugins are discovered via Python entry points and can be installed as separate packages.
+
+## Output Format
+
+The command outputs three sections:
+
+### 1. Engine Backends
+
+Lists available AI/LLM engines:
+
+```
+engine backends:
+  codex (takopi)
+  claude (takopi)
+  openai (takopi)
+  gemini (takopi)
+  custom-engine (my-plugin-package) disabled
+```
+
+### 2. Transport Backends
+
+Lists available communication transports:
+
+```
+transport backends:
+  telegram (takopi)
+  custom-transport (my-plugin-package) disabled
+```
+
+### 3. Command Backends
+
+Lists custom commands:
+
+```
+command backends:
+  custom-cmd (my-plugin-package) enabled
+```
+
+### 4. Errors (if any)
+
+If plugins fail to load (when using `--load`), errors are shown:
+
+```
+errors:
+  engine my-engine (broken-plugin): ModuleNotFoundError: No module named 'missing_dep'
+  command my-cmd (broken-plugin): ImportError: cannot import name 'Handler'
+```
+
+## Plugin Status
+
+Each plugin shows its status based on your configuration:
+
+<ParamField path="enabled" type="status">
+  The plugin is in your allowlist and will be loaded.
+</ParamField>
+
+<ParamField path="disabled" type="status">
+  The plugin is not in your allowlist and will be ignored.
+</ParamField>
+
+<ParamField path="(none)" type="status">
+  No allowlist is configured, so all plugins are enabled.
+</ParamField>
+
+## Examples
+
+### List All Plugins
+
+Show discovered plugins without loading them:
+
+```bash
+takopi plugins
+```
+
+**Output:**
+```
+engine backends:
+  codex (takopi)
+  claude (takopi)
+  openai (takopi)
+  gemini (takopi)
+transport backends:
+  telegram (takopi)
+command backends:
+  (none)
+```
+
+### List with Status
+
+If you have an allowlist configured:
+
+```bash
+takopi config set plugins.enabled '["takopi", "my-plugin"]'
+takopi plugins
+```
+
+**Output:**
+```
+engine backends:
+  codex (takopi) enabled
+  claude (takopi) enabled
+  openai (takopi) enabled
+  gemini (takopi) enabled
+  custom-engine (other-plugin) disabled
+transport backends:
+  telegram (takopi) enabled
+  custom-transport (other-plugin) disabled
+command backends:
+  custom-cmd (my-plugin) enabled
+  other-cmd (other-plugin) disabled
+```
+
+### Validate Plugins
+
+Load plugins to check for import errors:
+
+```bash
+takopi plugins --load
+```
+
+**Output (with errors):**
+```
+engine backends:
+  codex (takopi) enabled
+  claude (takopi) enabled
+  broken-engine (broken-plugin) enabled
+transport backends:
+  telegram (takopi) enabled
+command backends:
+  (none)
+errors:
+  engine broken-engine (broken-plugin): ModuleNotFoundError: No module named 'anthropic'
+```
+
+## Plugin Allowlists
+
+Control which plugins are enabled using the `plugins.enabled` config key:
+
+### Allow All Plugins (Default)
+
+If `plugins.enabled` is not set, all plugins are enabled:
+
+```bash
+takopi config unset plugins.enabled
+takopi plugins
+# All plugins shown without status
+```
+
+### Allow Specific Plugins
+
+Restrict to specific package names:
+
+```bash
+takopi config set plugins.enabled '["takopi", "my-custom-plugin"]'
+takopi plugins
+# Shows enabled/disabled status for each plugin
+```
+
+<Warning>
+When setting an allowlist, you must include `"takopi"` to enable built-in engines and transports.
+</Warning>
+
+### Allow Only Built-in Plugins
+
+Disable all third-party plugins:
+
+```bash
+takopi config set plugins.enabled '["takopi"]'
+takopi plugins
+# Only takopi's built-in plugins are enabled
+```
+
+## Plugin Package Names
+
+The plugin name shown in parentheses is the **distribution name** of the Python package:
+
+```
+codex (takopi)
+      ^^^^^^ distribution name
+```
+
+This is the name you use in the allowlist:
+
+```bash
+takopi config set plugins.enabled '["takopi", "takopi-discord"]'
+```
+
+<Info>
+The distribution name is usually the package name you install with `pip install package-name`, but it may differ. Use `takopi plugins` to see the exact names.
+</Info>
+
+## Reserved Plugin Names
+
+Certain names are reserved and cannot be used by plugins:
+
+### Reserved Engine IDs
+
+**CLI commands:** `config`, `doctor`, `init`, `plugins`
+
+**Chat commands:** `cancel`, `file`, `new`, `agent`, `model`, `reasoning`, `trigger`, `topic`, `ctx`
+
+Plugins using these names will fail to load with:
+
+```
+errors:
+  engine config (bad-plugin): reserved plugin id 'config' is not allowed
+```
+
+## Validating Plugins
+
+The `--load` flag attempts to import each plugin to catch errors early:
+
+```bash
+takopi plugins --load
+```
+
+### Why Validate?
+
+- Catch missing dependencies before running the bot
+- Verify plugin compatibility with your Python environment
+- Debug plugin installation issues
+
+### What Gets Loaded?
+
+Only plugins matching your allowlist (or all plugins if no allowlist) are loaded. Disabled plugins are skipped.
+
+## Common Plugin Errors
+
+### ModuleNotFoundError
+
+```
+errors:
+  engine my-engine (my-plugin): ModuleNotFoundError: No module named 'dependency'
+```
+
+**Cause:** Missing Python dependency.
+
+**Solution:**
+```bash
+pip install dependency
+# or reinstall the plugin with extras
+pip install my-plugin[all]
+```
+
+### ImportError
+
+```
+errors:
+  engine my-engine (my-plugin): ImportError: cannot import name 'MyBackend'
+```
+
+**Cause:** Plugin code is incompatible with the current Takopi version.
+
+**Solution:**
+```bash
+# Update plugin
+pip install --upgrade my-plugin
+
+# Or update Takopi
+pip install --upgrade takopi
+```
+
+### AttributeError
+
+```
+errors:
+  engine my-engine (my-plugin): AttributeError: module has no attribute 'Backend'
+```
+
+**Cause:** Plugin entry point references a non-existent attribute.
+
+**Solution:** Contact the plugin maintainer or check plugin documentation.
+
+## Installing Plugins
+
+Plugins are installed as Python packages:
+
+```bash
+# Example: Install a hypothetical Discord transport
+pip install takopi-discord
+
+# Verify it's discovered
+takopi plugins
+
+# Add to allowlist if needed
+takopi config set plugins.enabled '["takopi", "takopi-discord"]'
+
+# Validate
+takopi plugins --load
+```
+
+## Creating Plugins
+
+To create your own plugins, implement the appropriate interface and register entry points in your `pyproject.toml` or `setup.py`.
+
+### Entry Point Groups
+
+- `takopi.engine` - Engine backends
+- `takopi.transport` - Transport backends
+- `takopi.command` - Command backends
+
+### Example Entry Point
+
+In `pyproject.toml`:
+
+```toml
+[project.entry-points."takopi.engine"]
+my_engine = "my_plugin.engine:MyEngineBackend"
+```
+
+See the [Plugin Development Guide](/reference/write-a-plugin) for details.
+
+## Environment Considerations
+
+Plugins are discovered from the current Python environment:
+
+- In a virtual environment: Only plugins installed in that venv
+- System-wide: All globally installed plugins
+
+Always run `takopi plugins` in the same environment where you'll run `takopi`.
+
+## Related Commands
+
+- [`takopi config set plugins.enabled`](/reference/cli/config) - Configure allowlist
+- [`takopi config get plugins.enabled`](/reference/cli/config) - View current allowlist
+- [`takopi doctor`](/reference/cli/doctor) - Validate overall configuration
+
+## Troubleshooting
+
+### Plugin Not Showing
+
+1. Verify installation:
+   ```bash
+   pip list | grep my-plugin
+   ```
+
+2. Check entry points:
+   ```bash
+   python -m pip show my-plugin
+   ```
+
+3. Reinstall:
+   ```bash
+   pip install --force-reinstall my-plugin
+   ```
+
+### Plugin Shows as Disabled
+
+1. Check allowlist:
+   ```bash
+   takopi config get plugins.enabled
+   ```
+
+2. Add plugin to allowlist:
+   ```bash
+   takopi config set plugins.enabled '["takopi", "my-plugin"]'
+   ```
+
+3. Or remove allowlist to enable all:
+   ```bash
+   takopi config unset plugins.enabled
+   ```
+
+### Validation Fails
+
+1. Run with `--load` to see errors:
+   ```bash
+   takopi plugins --load
+   ```
+
+2. Install missing dependencies
+
+3. Update plugin or Takopi to compatible versions
+
+<Tip>
+If a plugin fails to load, it won't be available for use. Fix the errors shown in the output before trying to use the plugin.
+</Tip>

@@ -1,0 +1,594 @@
+---
+title: Troubleshooting
+description: Debug common issues, interpret logs, and diagnose configuration problems
+---
+
+This guide covers common issues, debugging techniques, and how to use Takopi's diagnostic tools.
+
+## Quick Diagnostic Commands
+
+<CardGroup cols={2}>
+<Card title="takopi doctor" icon="stethoscope">
+Run preflight checks on your configuration
+</Card>
+
+<Card title="takopi --debug" icon="bug">
+Enable debug logging to `debug.log`
+</Card>
+</CardGroup>
+
+## Using takopi doctor
+
+The `doctor` command validates your Telegram configuration without starting Takopi.
+
+```bash
+takopi doctor
+```
+
+### What It Checks
+
+<Steps>
+<Step title="Telegram token">
+Verifies bot token is valid and can fetch bot info
+</Step>
+
+<Step title="Chat ID">
+Confirms bot can access the configured chat
+</Step>
+
+<Step title="Topics setup">
+Validates forum configuration (if topics are enabled)
+</Step>
+
+<Step title="File transfer">
+Checks file transfer permissions and allowlists
+</Step>
+
+<Step title="Voice transcription">
+Verifies API keys for voice note transcription
+</Step>
+</Steps>
+
+### Example Output
+
+<CodeGroup>
+```text Success
+takopi doctor
+- telegram token: ok (@my_takopi_bot)
+- chat_id: ok (private (123456789))
+- topics: ok (disabled)
+- file transfer: ok (disabled)
+- voice transcription: ok (disabled)
+```
+
+```text Error
+takopi doctor
+- telegram token: error (failed to fetch bot info)
+- chat_id: error (skipped (token invalid))
+- topics: error (skipped (token invalid))
+- file transfer: ok (disabled)
+- voice transcription: error (API key not set)
+```
+</CodeGroup>
+
+### Implementation Details
+
+The doctor checks are implemented in `src/takopi/cli/doctor.py:36-108`:
+
+```python
+def _doctor_file_checks(settings):
+    files = settings.files
+    if not files.enabled:
+        return [DoctorCheck("file transfer", "ok", "disabled")]
+    if files.allowed_user_ids:
+        count = len(files.allowed_user_ids)
+        detail = f"restricted to {count} user id(s)"
+        return [DoctorCheck("file transfer", "ok", detail)]
+    return [DoctorCheck("file transfer", "warning", "enabled for all users")]
+
+def _doctor_voice_checks(settings):
+    if not settings.voice_transcription:
+        return [DoctorCheck("voice transcription", "ok", "disabled")]
+    api_key = settings.voice_transcription_api_key
+    if api_key:
+        return [DoctorCheck("voice transcription", "ok", "voice_transcription_api_key set")]
+    if os.environ.get("OPENAI_API_KEY"):
+        return [DoctorCheck("voice transcription", "ok", "OPENAI_API_KEY set")]
+    return [DoctorCheck("voice transcription", "error", "API key not set")]
+```
+
+<Note>
+`takopi doctor` currently supports the Telegram transport only. Other transports will show an error.
+</Note>
+
+## Debug Logging
+
+Enable detailed logging to diagnose runtime issues.
+
+### Enable Debug Mode
+
+```bash
+takopi --debug
+```
+
+This writes JSON log lines to `debug.log` in the current directory (`src/takopi/cli/run.py:205`):
+
+```python
+os.environ.setdefault("TAKOPI_LOG_FILE", "debug.log")
+```
+
+### Log Format
+
+Logs are structured JSON lines:
+
+```json
+{"timestamp":"2026-03-04T10:30:00.123Z","level":"info","message":"received message","chat_id":123456789,"text":"explain this code"}
+{"timestamp":"2026-03-04T10:30:00.456Z","level":"debug","message":"resolving engine","engine":"codex","resume_token":null}
+{"timestamp":"2026-03-04T10:30:01.789Z","level":"info","message":"started run","engine":"codex","resume":"abc123"}
+```
+
+### Reading Debug Logs
+
+Use `jq` to filter and format logs:
+
+<CodeGroup>
+```bash View all logs
+jq . debug.log
+```
+
+```bash Filter by level
+jq 'select(.level == "error")' debug.log
+```
+
+```bash Filter by message
+jq 'select(.message | contains("plugin"))' debug.log
+```
+
+```bash View recent errors
+tail -f debug.log | jq 'select(.level == "error")'
+```
+</CodeGroup>
+
+### Environment Variables
+
+Control logging behavior:
+
+| Variable | Effect | Reference |
+|----------|--------|----------|
+| `TAKOPI_LOG_FILE` | Log file path (default: not set, `--debug` sets to `debug.log`) | `docs/reference/env-vars.md:12` |
+
+<Tip>
+Set `TAKOPI_LOG_FILE` to a custom path if you want logs in a specific location:
+
+```bash
+TAKOPI_LOG_FILE=/tmp/takopi.log takopi
+```
+</Tip>
+
+## Common Issues
+
+<AccordionGroup>
+<Accordion title="ConfigError: Missing config file">
+**Error message:**
+```
+ConfigError: Missing config file ~/.takopi/takopi.toml.
+```
+
+**Cause:** Takopi config not initialized
+
+**Solution:** Run onboarding:
+```bash
+takopi
+```
+
+Or create config manually:
+```bash
+mkdir -p ~/.takopi
+takopi --onboard
+```
+</Accordion>
+
+<Accordion title="ConfigError: Invalid TOML">
+**Error message:**
+```
+ConfigError: Malformed TOML in ~/.takopi/takopi.toml: ...
+```
+
+**Cause:** Syntax error in config file
+
+**Solution:** Validate TOML syntax:
+```bash
+cat ~/.takopi/takopi.toml | python -m tomllib
+```
+
+Common issues:
+- Missing quotes around strings
+- Duplicate keys
+- Invalid table structure
+
+**Fix:**
+```bash
+# Edit config
+takopi config edit
+
+# Or use takopi config set
+takopi config set transports.telegram.bot_token "..."
+```
+</Accordion>
+
+<Accordion title="Telegram token invalid">
+**Symptoms:**
+- `takopi doctor` shows "failed to fetch bot info"
+- Messages not received
+
+**Cause:** Invalid or revoked bot token
+
+**Solution:**
+1. Get new token from [@BotFather](https://t.me/BotFather)
+2. Update config:
+   ```bash
+   takopi config set transports.telegram.bot_token "NEW_TOKEN"
+   ```
+3. Verify:
+   ```bash
+   takopi doctor
+   ```
+</Accordion>
+
+<Accordion title="Bot can't access chat">
+**Symptoms:**
+- `takopi doctor` shows "unreachable" for chat_id
+- Bot doesn't respond to messages
+
+**Causes:**
+1. Wrong chat_id
+2. Bot not added to group
+3. Bot blocked by user
+
+**Debug:**
+```bash
+# Re-run onboarding to capture correct chat_id
+takopi --onboard
+
+# Or check current chat_id
+takopi config get transports.telegram.chat_id
+```
+
+**Solution:**
+- For private chats: Send `/start` to bot
+- For groups: Add bot to group and send a message
+- For workspace: Ensure bot is admin with "manage topics"
+</Accordion>
+
+<Accordion title="Topics validation failed">
+**Error message:**
+```
+ConfigError: topics validation failed: ...
+```
+
+**Common causes:**
+1. Chat is not a forum-enabled supergroup
+2. Bot lacks "manage topics" permission
+3. Topics disabled in group settings
+
+**Solution:**
+```bash
+# Check current setup
+takopi doctor
+
+# Verify topics configuration
+takopi config get transports.telegram.topics
+```
+
+Fix checklist:
+- Group Settings → Topics → Enable
+- Add bot as admin
+- Grant "Manage Topics" permission
+- Run `takopi doctor` to verify
+
+**Alternative:** Switch to assistant workflow:
+```bash
+takopi config set transports.telegram.topics.enabled false
+takopi config set transports.telegram.session_mode "chat"
+```
+</Accordion>
+
+<Accordion title="Plugin not found">
+**Error message:**
+```
+ConfigError: Unknown engine 'myengine'. Available: codex, claude.
+```
+
+**Cause:** Plugin not installed or filtered by allowlist
+
+**Debug:**
+```bash
+# List discovered plugins
+takopi plugins
+
+# Try loading plugins
+takopi plugins --load
+
+# Check allowlist
+takopi config get plugins.enabled
+```
+
+**Solutions:**
+
+1. Install missing plugin:
+   ```bash
+   uv tool install takopi-engine-myengine
+   ```
+
+2. Clear allowlist:
+   ```bash
+   takopi config unset plugins.enabled
+   ```
+
+3. Add to allowlist:
+   ```bash
+   takopi config set plugins.enabled '["takopi-engine-myengine"]'
+   ```
+</Accordion>
+
+<Accordion title="Plugin load failed">
+**Error message:**
+```
+ConfigError: Failed to load engine 'myengine': ...
+```
+
+**Cause:** Import error or missing dependencies
+
+**Debug:**
+```bash
+# Surface import errors
+takopi plugins --load
+
+# Check plugin manually
+python -c "from mypackage.backend import BACKEND; print(BACKEND.id)"
+```
+
+**Common fixes:**
+- Install missing dependencies
+- Verify backend ID matches entrypoint name
+- Check for Python version incompatibility
+</Accordion>
+
+<Accordion title="Engine CLI not found">
+**Symptoms:**
+- Onboarding shows "✗ not found" for engine
+- Can't select engine as default
+
+**Cause:** Engine CLI not on PATH
+
+**Solution:**
+```bash
+# Install missing engine
+npm install -g opencode-ai@latest
+npm install -g @anthropic-ai/claude-code
+
+# Or use pip/pipx
+pipx install codex-cli
+
+# Verify installation
+which codex
+which opencode
+which claude
+```
+
+**Check during setup:**
+```bash
+takopi --onboard
+# Shows engine status table
+```
+</Accordion>
+
+<Accordion title="Session not resuming">
+**Symptoms:**
+- Follow-up messages start new sessions
+- `/new` command not recognized
+
+**Cause:** Wrong session mode or missing state
+
+**Debug:**
+```bash
+# Check session mode
+takopi config get transports.telegram.session_mode
+
+# View full telegram config
+takopi config get transports.telegram
+```
+
+**Solution:**
+
+For chat mode (auto-resume):
+```bash
+takopi config set transports.telegram.session_mode "chat"
+```
+
+For stateless mode (reply-to-continue):
+```bash
+takopi config set transports.telegram.session_mode "stateless"
+```
+
+**State file location:**
+- Chat sessions: `~/.takopi/state/<chat_id>.json`
+- Topics: `~/.takopi/state/topics_<chat_id>.json`
+</Accordion>
+
+<Accordion title="Voice transcription failing">
+**Symptoms:**
+- Voice notes not transcribed
+- Error about missing API key
+
+**Cause:** Missing OpenAI API key
+
+**Solution:**
+
+1. Set API key:
+   ```bash
+   # Option 1: Environment variable
+   export OPENAI_API_KEY="sk-..."
+
+   # Option 2: Config file
+   takopi config set transports.telegram.voice_transcription_api_key "sk-..."
+   ```
+
+2. Enable voice transcription:
+   ```bash
+   takopi config set transports.telegram.voice_transcription true
+   ```
+
+3. Verify:
+   ```bash
+   takopi doctor
+   ```
+</Accordion>
+</AccordionGroup>
+
+## Configuration Issues
+
+### Validate Configuration
+
+<CodeGroup>
+```bash List all settings
+takopi config list
+```
+
+```bash Get specific setting
+takopi config get transports.telegram.session_mode
+```
+
+```bash Check config path
+takopi config path
+```
+
+```bash Edit config
+takopi config edit
+```
+</CodeGroup>
+
+### Common Config Errors
+
+<Tabs>
+<Tab title="Missing required field">
+**Error:**
+```
+ConfigError: Missing [transports.telegram] in ~/.takopi/takopi.toml.
+```
+
+**Fix:**
+```bash
+takopi --onboard
+```
+</Tab>
+
+<Tab title="Invalid type">
+**Error:**
+```
+ConfigError: Invalid config: transports.telegram.chat_id: Input should be a valid integer
+```
+
+**Fix:**
+```bash
+# Ensure chat_id is an integer, not a string
+takopi config set transports.telegram.chat_id 123456789
+```
+</Tab>
+
+<Tab title="Unknown field">
+**Error:**
+```
+ConfigError: Invalid config: Extra inputs are not permitted
+```
+
+**Fix:** Remove typos or deprecated fields from `takopi.toml`
+</Tab>
+</Tabs>
+
+## Performance Issues
+
+<AccordionGroup>
+<Accordion title="Slow startup">
+**Symptoms:** `takopi --help` takes several seconds
+
+**Cause:** Broken plugin importing on startup
+
+**Debug:**
+```bash
+# Check which plugins are slow to load
+time takopi plugins --load
+```
+
+**Solution:** Use allowlist to skip problematic plugins:
+```bash
+takopi config set plugins.enabled '["takopi"]'
+```
+</Accordion>
+
+<Accordion title="High memory usage">
+**Symptoms:** Takopi process uses excessive RAM
+
+**Causes:**
+- Multiple concurrent runs
+- Large file transfers
+- Chat session state buildup
+
+**Solutions:**
+- Limit concurrent sessions
+- Clear old session state: `rm ~/.takopi/state/*.json`
+- Restart Takopi periodically
+</Accordion>
+</AccordionGroup>
+
+## Log Locations
+
+| Log Type | Location | Controlled By |
+|----------|----------|---------------|
+| Debug log | `debug.log` (cwd) | `--debug` flag or `TAKOPI_LOG_FILE` env var |
+| Chat session state | `~/.takopi/state/<chat_id>.json` | Automatic (chat mode) |
+| Topic state | `~/.takopi/state/topics_<chat_id>.json` | Automatic (topics enabled) |
+| Config file | `~/.takopi/takopi.toml` | `takopi config` commands |
+
+## Getting Help
+
+<Steps>
+<Step title="Run diagnostics">
+```bash
+takopi doctor
+takopi plugins --load
+```
+</Step>
+
+<Step title="Collect debug logs">
+```bash
+takopi --debug
+# Reproduce issue
+# Save debug.log
+```
+</Step>
+
+<Step title="Share anonymized config">
+```bash
+takopi config list
+# Redact sensitive tokens before sharing
+```
+</Step>
+
+<Step title="Report issue">
+Include:
+- Error message
+- `debug.log` excerpt
+- Config (with tokens redacted)
+- Steps to reproduce
+
+Report at: [github.com/happyco-de/takopi/issues](https://github.com/happyco-de/takopi/issues)
+</Step>
+</Steps>
+
+## Related
+
+- [Configuration reference](/reference/configuration)
+- [Environment variables](/reference/configuration)
+- [Commands and directives](/reference/cli/overview)
+- [Plugin system](/advanced/plugins)

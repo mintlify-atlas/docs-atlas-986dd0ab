@@ -1,0 +1,233 @@
+---
+title: Scheduled Tasks
+description: Schedule messages and recurring workflows using Telegram's native scheduling
+icon: clock
+---
+
+Telegram's native message scheduling works seamlessly with Takopi. Schedule one-time or recurring tasks directly from the Telegram interface.
+
+## How to Schedule a Message
+
+In Telegram:
+
+1. Type your message or command
+2. Long-press the send button
+3. Choose **Schedule Message**
+4. Select the date and time
+
+The message will be delivered at the scheduled time and processed by Takopi as if you sent it at that moment.
+
+<Info>
+  Scheduled messages maintain full context, including project routing, engine selection, and worktree targeting.
+</Info>
+
+## Use Cases
+
+<CardGroup cols={2}>
+  <Card title="Daily Reports" icon="chart-line">
+    Schedule daily status reports or metrics collection
+  </Card>
+  <Card title="Reminders" icon="bell">
+    Set reminders for code reviews or deployments
+  </Card>
+  <Card title="Off-Hours Tasks" icon="moon">
+    Run tasks during off-peak hours
+  </Card>
+  <Card title="Periodic Checks" icon="clock-rotate-left">
+    Automated health checks and monitoring
+  </Card>
+</CardGroup>
+
+## Scheduling Options
+
+### One-Time Schedule
+
+Schedule a message to run once at a specific date and time:
+
+```
+/myproject @main run tests
+```
+
+Long-press send → Schedule Message → Select date/time
+
+### Recurring Schedule
+
+Telegram also supports recurring schedules:
+
+- **Daily**: Run the same command every day at a specific time
+- **Weekly**: Run on specific days of the week
+
+<Tip>
+  Use recurring schedules for automated workflows like daily builds, weekly reports, or periodic cleanup tasks.
+</Tip>
+
+## Examples
+
+### Daily Build Check
+
+Schedule a daily build verification:
+
+```
+/myproject @main npm run build && npm test
+```
+
+Schedule for 6:00 AM daily.
+
+### Weekly Dependency Updates
+
+Check for outdated dependencies every Monday:
+
+```
+/myproject @main npm outdated
+```
+
+Schedule for Mondays at 9:00 AM.
+
+### Nightly Cleanup
+
+Clean temporary files every night:
+
+```
+/myproject @main rm -rf .cache tmp/
+```
+
+Schedule for 2:00 AM daily.
+
+## Context Preservation
+
+Scheduled messages preserve all context:
+
+- **Project routing**: `/myproject` directives work as expected
+- **Worktree targeting**: `@branch` selects the correct worktree
+- **Engine selection**: Engine preferences are maintained
+- **Chat sessions**: Session continuity is preserved
+- **Forum topics**: Topic bindings remain active
+
+<Note>
+  The scheduled message runs in the same context as if you had sent it manually at that time.
+</Note>
+
+## Working with Topics
+
+When scheduling messages in forum topics:
+
+1. Open the forum topic
+2. Type your command
+3. Schedule the message
+
+The scheduled message will run in the topic's bound context (project + branch).
+
+### Example
+
+If a topic is bound to `backend @feat/api`:
+
+```
+run integration tests
+```
+
+Scheduling this message will run tests in the `backend` project's `feat/api` worktree.
+
+## Best Practices
+
+<Accordion title="Use Absolute Times for Critical Tasks">
+  For important deployments or releases, use specific date/time scheduling rather than daily recurring schedules to avoid accidental runs.
+</Accordion>
+
+<Accordion title="Test First">
+  Before scheduling a recurring task, run it manually once to ensure the command works as expected.
+</Accordion>
+
+<Accordion title="Consider Timezones">
+  Scheduled times use your Telegram client's timezone. Be aware of this when scheduling tasks that interact with services in different timezones.
+</Accordion>
+
+<Accordion title="Monitor Scheduled Tasks">
+  Keep track of your scheduled messages in Telegram's scheduled messages view (accessible from chat settings).
+</Accordion>
+
+## Viewing Scheduled Messages
+
+To view or edit scheduled messages in Telegram:
+
+1. Open the chat
+2. Tap the chat name at the top
+3. Select **Scheduled Messages**
+
+From here you can:
+
+- View all scheduled messages
+- Edit scheduled times
+- Delete scheduled messages
+- Send scheduled messages immediately
+
+<Tip>
+  You can reschedule or cancel any scheduled message before it's sent.
+</Tip>
+
+## Limitations
+
+- Scheduled messages are managed by Telegram, not Takopi
+- You cannot create schedules via Takopi commands
+- Recurring schedules are limited to Telegram's supported intervals
+- Scheduled messages require Takopi to be running at the scheduled time
+
+<Warning>
+  If Takopi is not running when a scheduled message is sent, the message will be delivered to Telegram but not processed until Takopi restarts.
+</Warning>
+
+## Advanced Workflows
+
+### Multi-Step Scheduled Tasks
+
+Combine multiple commands with shell operators:
+
+```
+/myproject @main git pull && npm ci && npm run build && npm test
+```
+
+Schedule for daily CI/CD runs.
+
+### Conditional Execution
+
+Use shell conditionals in scheduled messages:
+
+```
+/myproject @main test -f .env || echo "Warning: .env missing"
+```
+
+### Integration with Other Tools
+
+Schedule tasks that integrate with external services:
+
+```
+/myproject @main npm run deploy:staging && curl -X POST https://status.example.com/ping
+```
+
+## Monitoring and Notifications
+
+Scheduled task results are sent as normal message replies:
+
+- **Success**: Output is sent to the chat
+- **Failure**: Error messages are sent to the chat
+- **Long runs**: Streaming output is supported
+
+<Info>
+  You'll receive notifications for scheduled task completions just like manual runs.
+</Info>
+
+## Related Pages
+
+<CardGroup cols={2}>
+  <Card title="Chat Sessions" icon="comments" href="/features/chat-sessions">
+    Conversation continuity
+  </Card>
+  <Card title="Topics" icon="comments" href="/features/topics">
+    Forum thread bindings
+  </Card>
+  <Card title="Projects" icon="folder-tree" href="/features/projects">
+    Project routing
+  </Card>
+  <Card title="Commands & Directives" icon="terminal" href="/reference/cli/overview">
+    Command syntax and options
+  </Card>
+</CardGroup>

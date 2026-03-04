@@ -1,0 +1,430 @@
+---
+title: takopi config
+description: Read and modify Takopi configuration
+---
+
+The `takopi config` command provides subcommands for reading and modifying your Takopi configuration file.
+
+## Subcommands
+
+- `takopi config path` - Print the config file location
+- `takopi config list` - List all config keys
+- `takopi config get` - Get a specific config value
+- `takopi config set` - Set a config value
+- `takopi config unset` - Remove a config key
+
+## Global Option
+
+All `config` subcommands support:
+
+<ParamField path="--config-path" type="path">
+  Override the default config path.
+  
+  By default, uses `~/.config/takopi/config.toml`.
+</ParamField>
+
+---
+
+## takopi config path
+
+Print the resolved config file path.
+
+### Usage
+
+```bash
+takopi config path [--config-path PATH]
+```
+
+### Examples
+
+```bash
+# Show default config location
+takopi config path
+# Output: ~/.config/takopi/config.toml
+
+# Show custom config location
+takopi config path --config-path ~/my-config.toml
+# Output: ~/my-config.toml
+```
+
+---
+
+## takopi config list
+
+List all configuration keys as flattened dot-paths with their values.
+
+### Usage
+
+```bash
+takopi config list [--config-path PATH]
+```
+
+### Output Format
+
+Each line shows a dot-path key and its TOML-formatted value:
+
+```
+key.subkey = value
+```
+
+### Examples
+
+```bash
+takopi config list
+```
+
+**Output:**
+```
+default_engine = "codex"
+default_project = "myapp"
+projects.myapp.path = "/home/user/repos/myapp"
+projects.myapp.worktrees_dir = ".worktrees"
+projects.myapp.default_engine = "codex"
+projects.myapp.worktree_base = "main"
+transport = "telegram"
+transports.telegram.bot_token = "123456:ABC-DEF"
+transports.telegram.chat_id = 12345678
+```
+
+### Exit Codes
+
+- `0` - Success
+- `1` - Config file not found or invalid
+- `2` - Error rendering TOML value
+
+---
+
+## takopi config get
+
+Fetch a single configuration value.
+
+### Usage
+
+```bash
+takopi config get KEY [--config-path PATH]
+```
+
+### Arguments
+
+<ParamField path="key" type="string" required>
+  Dot-path key to fetch.
+  
+  Use dots to navigate nested tables (e.g., `projects.myapp.path`).
+</ParamField>
+
+### Key Path Format
+
+- Segments separated by dots: `table.subtable.key`
+- Each segment must contain only letters, numbers, `_`, or `-`
+- Cannot have empty segments
+
+### Examples
+
+```bash
+# Get default engine
+takopi config get default_engine
+# Output: "codex"
+
+# Get project path
+takopi config get projects.myapp.path
+# Output: "/home/user/repos/myapp"
+
+# Get Telegram bot token
+takopi config get transports.telegram.bot_token
+# Output: "123456:ABC-DEF"
+
+# Get nested setting
+takopi config get transports.telegram.topics.enabled
+# Output: false
+```
+
+### Exit Codes
+
+- `0` - Success (key found)
+- `1` - Key not found
+- `2` - Invalid key path or config file error
+
+### Error Cases
+
+```bash
+# Key doesn't exist
+takopi config get nonexistent.key
+# Exit code: 1
+
+# Key is a table (not a leaf value)
+takopi config get projects.myapp
+# Error: 'projects.myapp' is a table; pick a leaf node.
+# Exit code: 2
+
+# Invalid key path
+takopi config get projects..path
+# Error: Invalid key path 'projects..path'; empty segment.
+# Exit code: 2
+```
+
+---
+
+## takopi config set
+
+Set a configuration value.
+
+### Usage
+
+```bash
+takopi config set KEY VALUE [--config-path PATH]
+```
+
+### Arguments
+
+<ParamField path="key" type="string" required>
+  Dot-path key to set.
+  
+  Creates nested tables automatically if they don't exist.
+</ParamField>
+
+<ParamField path="value" type="string" required>
+  Value to assign (auto-parsed).
+  
+  Values are parsed as TOML literals. Strings, numbers, booleans, and arrays are supported.
+</ParamField>
+
+### Value Parsing
+
+Values are automatically parsed using TOML syntax:
+
+- **Strings:** `"hello"` or unquoted for simple values
+- **Numbers:** `42` or `3.14`
+- **Booleans:** `true` or `false`
+- **Arrays:** `[1, 2, 3]` or `["a", "b"]`
+
+### Examples
+
+```bash
+# Set default engine (string)
+takopi config set default_engine claude
+# Output: updated default_engine = "claude"
+
+# Set chat ID (number)
+takopi config set transports.telegram.chat_id 12345678
+# Output: updated transports.telegram.chat_id = 12345678
+
+# Set boolean
+takopi config set transports.telegram.topics.enabled true
+# Output: updated transports.telegram.topics.enabled = true
+
+# Set array of strings
+takopi config set plugins.enabled '["plugin-one", "plugin-two"]'
+# Output: updated plugins.enabled = ["plugin-one", "plugin-two"]
+
+# Set nested value (creates tables automatically)
+takopi config set projects.newapp.path /home/user/repos/newapp
+# Output: updated projects.newapp.path = "/home/user/repos/newapp"
+```
+
+### Automatic Normalization
+
+After setting a value, Takopi validates it against the settings schema and normalizes it if needed. This ensures consistency with the expected format.
+
+### Exit Codes
+
+- `0` - Success
+- `2` - Invalid key path, value format, or validation error
+
+### Error Cases
+
+```bash
+# Invalid key path
+takopi config set "" value
+# Error: Invalid key path; expected a non-empty value.
+# Exit code: 2
+
+# Parent is not a table
+takopi config set default_engine "claude"
+takopi config set default_engine.nested "value"
+# Error: Invalid `default_engine` in [path]; expected a table.
+# Exit code: 2
+
+# Validation error
+takopi config set transport invalid_transport
+# Error: [validation error message]
+# Exit code: 2
+```
+
+---
+
+## takopi config unset
+
+Remove a configuration key.
+
+### Usage
+
+```bash
+takopi config unset KEY [--config-path PATH]
+```
+
+### Arguments
+
+<ParamField path="key" type="string" required>
+  Dot-path key to remove.
+  
+  Removes the key and cleans up empty parent tables automatically.
+</ParamField>
+
+### Behavior
+
+When you unset a key:
+
+1. The specified key is removed
+2. If the parent table becomes empty, it's also removed
+3. This cleanup continues up the hierarchy
+4. The config is validated after removal
+
+### Examples
+
+```bash
+# Remove a setting
+takopi config unset default_project
+# Success (no output)
+
+# Remove a project
+takopi config unset projects.myapp
+# Removes the entire myapp project table
+
+# Remove nested setting
+takopi config unset transports.telegram.topics.enabled
+# Removes just the enabled key
+
+# Remove plugin allowlist
+takopi config unset plugins.enabled
+# Re-enables all plugins
+```
+
+### Exit Codes
+
+- `0` - Success (key was removed)
+- `1` - Key not found
+- `2` - Invalid key path or validation error after removal
+
+### Error Cases
+
+```bash
+# Key doesn't exist
+takopi config unset nonexistent.key
+# Exit code: 1 (silent failure)
+
+# Invalid after removal
+takopi config unset transports.telegram.bot_token
+# May fail validation if bot_token is required
+# Exit code: 2
+```
+
+---
+
+## Configuration Structure
+
+The Takopi config file uses TOML format:
+
+```toml
+# Default engine for new projects
+default_engine = "codex"
+
+# Default project when none specified
+default_project = "myapp"
+
+# Transport backend
+transport = "telegram"
+
+# Projects
+[projects.myapp]
+path = "/home/user/repos/myapp"
+worktrees_dir = ".worktrees"
+default_engine = "codex"
+worktree_base = "main"
+
+# Transport configuration
+[transports.telegram]
+bot_token = "123456:ABC-DEF"
+chat_id = 12345678
+
+# Topics (optional)
+[transports.telegram.topics]
+enabled = false
+scope = "projects"
+
+# File transfer (optional)
+[transports.telegram.files]
+enabled = true
+allowed_user_ids = [12345678]
+
+# Voice transcription (optional)
+voice_transcription = false
+voice_transcription_api_key = "sk-..."
+
+# Plugins (optional)
+[plugins]
+enabled = ["plugin-one", "plugin-two"]
+```
+
+## Common Keys
+
+<ParamField path="default_engine" type="string" default="codex">
+  Default engine for new projects and messages.
+</ParamField>
+
+<ParamField path="default_project" type="string">
+  Project alias used when none is specified in messages.
+</ParamField>
+
+<ParamField path="transport" type="string" default="telegram">
+  Transport backend ID.
+</ParamField>
+
+<ParamField path="projects.[alias].path" type="string">
+  Absolute path to the project repository.
+</ParamField>
+
+<ParamField path="projects.[alias].worktrees_dir" type="string" default=".worktrees">
+  Directory name for Git worktrees.
+</ParamField>
+
+<ParamField path="projects.[alias].default_engine" type="string">
+  Default engine for this project.
+</ParamField>
+
+<ParamField path="projects.[alias].worktree_base" type="string">
+  Base branch for creating worktrees (e.g., `main`, `master`).
+</ParamField>
+
+<ParamField path="transports.telegram.bot_token" type="string">
+  Telegram bot token from [@BotFather](https://t.me/BotFather).
+</ParamField>
+
+<ParamField path="transports.telegram.chat_id" type="integer">
+  Telegram chat ID for bot communication.
+</ParamField>
+
+<ParamField path="plugins.enabled" type="array">
+  List of allowed plugin distribution names.
+  
+  If set, only listed plugins are loaded. If not set, all plugins are enabled.
+</ParamField>
+
+## Related Commands
+
+- [`takopi init`](/reference/cli/init) - Initialize projects
+- [`takopi doctor`](/reference/cli/doctor) - Validate configuration
+- [`takopi plugins`](/reference/cli/plugins) - Manage plugins
+
+## Tips
+
+<Tip>
+Use `takopi config list` to explore your current configuration and discover available keys.
+</Tip>
+
+<Warning>
+The config file may contain sensitive data (bot tokens, API keys). Keep it secure with appropriate file permissions.
+</Warning>
+
+<Info>
+Config migrations are applied automatically when using `set` or `unset` commands, ensuring your config stays up-to-date.
+</Info>

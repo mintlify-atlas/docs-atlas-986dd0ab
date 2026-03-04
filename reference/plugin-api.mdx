@@ -1,0 +1,554 @@
+---
+title: Plugin API Reference
+description: Complete API reference for Takopi's plugin system
+---
+
+Takopi's **public plugin API** is exported from `takopi.api`. This is the stable API surface for all plugin types: engine backends, transport backends, and command backends.
+
+<Warning>
+Anything not imported from `takopi.api` should be considered **internal** and subject to change.
+</Warning>
+
+## API Version
+
+The current API version is tracked by `TAKOPI_PLUGIN_API_VERSION = 1`.
+
+Plugins should pin to a compatible Takopi range:
+
+```toml
+[project]
+dependencies = ["takopi>=0.14,<0.15"]
+```
+
+## Entrypoint Groups
+
+Takopi discovers plugins through Python entrypoints. There are three entrypoint groups:
+
+<Tabs>
+  <Tab title="Engine Backends">
+    ```toml
+    [project.entry-points."takopi.engine_backends"]
+    myengine = "myengine.backend:BACKEND"
+    ```
+
+    Engine plugins provide custom AI engines that can execute code and interact with tools.
+  </Tab>
+
+  <Tab title="Transport Backends">
+    ```toml
+    [project.entry-points."takopi.transport_backends"]
+    mytransport = "mytransport.backend:BACKEND"
+    ```
+
+    Transport plugins connect Takopi to messaging platforms (Slack, Discord, etc.).
+  </Tab>
+
+  <Tab title="Command Backends">
+    ```toml
+    [project.entry-points."takopi.command_backends"]
+    mycommand = "mycommand.backend:BACKEND"
+    ```
+
+    Command plugins add custom `/command` handlers for special functionality.
+  </Tab>
+</Tabs>
+
+<Note>
+The entrypoint name **must match** the backend `id` field and follow the pattern `^[a-z0-9_]{1,32}$`.
+</Note>
+
+## Core Types
+
+### Event Types
+
+Takopi uses a normalized event model for all engine interactions:
+
+<ParamField path="StartedEvent" type="dataclass">
+  Signals the start of a session.
+
+  ```python
+  StartedEvent(
+      engine="claude",
+      resume=ResumeToken(engine="claude", value="session_abc123"),
+      title="claude-opus-4",
+      meta={"cwd": "/home/user/project", "tools": ["Bash", "Read"]}
+  )
+  ```
+
+  <ResponseField name="engine" type="str" required>
+    Engine identifier
+  </ResponseField>
+  <ResponseField name="resume" type="ResumeToken" required>
+    Token for resuming this session
+  </ResponseField>
+  <ResponseField name="title" type="str | None">
+    Display title for this session
+  </ResponseField>
+  <ResponseField name="meta" type="dict | None">
+    Optional metadata (model, tools, config)
+  </ResponseField>
+</ParamField>
+
+<ParamField path="ActionEvent" type="dataclass">
+  Progress update for a tool use, command, or agent action.
+
+  ```python
+  ActionEvent(
+      engine="claude",
+      action=Action(id="toolu_1", kind="command", title="ls -la"),
+      phase="completed",
+      ok=True
+  )
+  ```
+
+  <ResponseField name="engine" type="str" required>
+    Engine identifier
+  </ResponseField>
+  <ResponseField name="action" type="Action" required>
+    Action metadata (id, kind, title, detail)
+  </ResponseField>
+  <ResponseField name="phase" type="'started' | 'updated' | 'completed'" required>
+    Action lifecycle phase
+  </ResponseField>
+  <ResponseField name="ok" type="bool | None">
+    Success indicator (required for phase="completed")
+  </ResponseField>
+  <ResponseField name="message" type="str | None">
+    Optional message
+  </ResponseField>
+  <ResponseField name="level" type="'info' | 'warning' | 'error' | None">
+    Log level for display
+  </ResponseField>
+</ParamField>
+
+<ParamField path="CompletedEvent" type="dataclass">
+  Final event signaling run completion. Must be the **last event** emitted.
+
+  ```python
+  CompletedEvent(
+      engine="claude",
+      ok=True,
+      answer="Task completed successfully.",
+      resume=ResumeToken(engine="claude", value="session_abc123"),
+      usage={"total_cost_usd": 0.0042, "duration_ms": 15000}
+  )
+  ```
+
+  <ResponseField name="engine" type="str" required>
+    Engine identifier
+  </ResponseField>
+  <ResponseField name="ok" type="bool" required>
+    Success indicator
+  </ResponseField>
+  <ResponseField name="answer" type="str" required>
+    Final answer text (can be empty string)
+  </ResponseField>
+  <ResponseField name="resume" type="ResumeToken | None">
+    Token for resuming (must match StartedEvent.resume)
+  </ResponseField>
+  <ResponseField name="error" type="str | None">
+    Error message when ok=False
+  </ResponseField>
+  <ResponseField name="usage" type="dict | None">
+    Usage metrics (tokens, cost, duration)
+  </ResponseField>
+</ParamField>
+
+### Action Kinds
+
+The `Action.kind` field categorizes different action types:
+
+| Kind | Description | Example |
+|------|-------------|----------|
+| `command` | Shell command execution | `ls -la`, `git status` |
+| `file_change` | File modification | Edit, Write, patch apply |
+| `tool` | Generic tool use | MCP tool call, API request |
+| `web_search` | Web search query | Searching documentation |
+| `note` | Informational message | Commentary, thinking, todos |
+| `warning` | Warning message | Retry attempt, validation error |
+| `turn` | Agent turn marker | Multi-turn conversation |
+
+### ResumeToken
+
+Identifies a resumable session:
+
+```python
+ResumeToken(engine="claude", value="session_abc123")
+```
+
+<ParamField path="engine" type="str" required>
+  Engine that owns this session
+</ParamField>
+<ParamField path="value" type="str" required>
+  Engine-specific session identifier
+</ParamField>
+
+## Engine Backends
+
+### EngineBackend
+
+Declares an engine backend:
+
+```python
+from pathlib import Path
+from takopi.api import EngineBackend, EngineConfig, Runner
+
+def build_runner(config: EngineConfig, config_path: Path) -> Runner:
+    model = config.get("model")
+    return MyEngineRunner(model=model)
+
+BACKEND = EngineBackend(
+    id="myengine",
+    build_runner=build_runner,
+    cli_cmd="myengine",
+    install_cmd="npm install -g myengine",
+)
+```
+
+<ParamField path="id" type="str" required>
+  Unique engine identifier matching the entrypoint name and pattern `^[a-z0-9_]{1,32}$`
+</ParamField>
+
+<ParamField path="build_runner" type="Callable[[EngineConfig, Path], Runner]" required>
+  Factory function that builds a Runner from config. Should raise `ConfigError` for invalid config.
+</ParamField>
+
+<ParamField path="cli_cmd" type="str | None">
+  Command name to check on PATH during onboarding (defaults to `id`)
+</ParamField>
+
+<ParamField path="install_cmd" type="str | None">
+  Installation command shown to users during onboarding
+</ParamField>
+
+### Runner Protocol
+
+The minimal runner interface:
+
+```python
+class Runner(Protocol):
+    engine: str
+
+    def is_resume_line(self, line: str) -> bool: ...
+    def format_resume(self, token: ResumeToken) -> str: ...
+    def extract_resume(self, text: str | None) -> ResumeToken | None: ...
+    def run(self, prompt: str, resume: ResumeToken | None) -> AsyncIterator[TakopiEvent]: ...
+```
+
+<Accordion title="Runner Contract Invariants">
+  Every run must produce events following these rules:
+
+  - Exactly **one** `StartedEvent`
+  - Exactly **one** `CompletedEvent`
+  - `CompletedEvent` is the **last** event
+  - `CompletedEvent.resume == StartedEvent.resume`
+
+  The minimal valid run is:
+
+  ```
+  StartedEvent → CompletedEvent
+  ```
+
+  `ActionEvent`s are optional but recommended for better UX.
+</Accordion>
+
+### Base Runner Classes
+
+<ParamField path="BaseRunner" type="class">
+  Base class providing session locking for resume tokens.
+
+  ```python
+  from takopi.api import BaseRunner, ResumeToken, TakopiEvent
+  from collections.abc import AsyncIterator
+
+  class MyRunner(BaseRunner):
+      engine = "myengine"
+
+      async def run_impl(
+          self, prompt: str, resume: ResumeToken | None
+      ) -> AsyncIterator[TakopiEvent]:
+          # Your implementation here
+          yield StartedEvent(...)
+          yield CompletedEvent(...)
+  ```
+
+  Automatically handles per-session locking to prevent concurrent access to the same session.
+</ParamField>
+
+<ParamField path="JsonlSubprocessRunner" type="class">
+  Specialized base for JSONL-streaming CLI tools.
+
+  ```python
+  from takopi.api import JsonlSubprocessRunner, ResumeTokenMixin
+  import re
+
+  @dataclass
+  class MyRunner(ResumeTokenMixin, JsonlSubprocessRunner):
+      engine: str = "myengine"
+      resume_re: re.Pattern = re.compile(r"myengine\\s+resume\\s+(?P<token>\\S+)")
+
+      def command(self) -> str:
+          return "myengine"
+
+      def build_args(self, prompt, resume, *, state) -> list[str]:
+          args = ["--json"]
+          if resume:
+              args.extend(["--resume", resume.value])
+          return args
+
+      def decode_jsonl(self, *, line: bytes) -> dict:
+          return json.loads(line)
+
+      def translate(self, data, *, state, resume, found_session) -> list[TakopiEvent]:
+          # Translate engine events to Takopi events
+          return [...]
+  ```
+
+  Provides:
+  - Subprocess lifecycle management
+  - JSONL streaming and parsing
+  - Completion event guarantees
+  - Error handling and recovery
+</ParamField>
+
+### EventFactory
+
+Helper for building normalized Takopi events:
+
+```python
+from takopi.api import EventFactory
+
+factory = EventFactory("myengine")
+
+# Create events
+started = factory.started(token, title="My Engine")
+action_started = factory.action_started(
+    action_id="cmd_1",
+    kind="command",
+    title="ls -la"
+)
+action_completed = factory.action_completed(
+    action_id="cmd_1",
+    kind="command",
+    title="ls -la",
+    ok=True
+)
+completed = factory.completed_ok(
+    answer="Task completed",
+    resume=token
+)
+error = factory.completed_error(
+    error="Something failed",
+    resume=token
+)
+```
+
+## Transport Backends
+
+### TransportBackend Protocol
+
+```python
+from takopi.api import TransportBackend, SetupResult, TransportRuntime
+
+class MyTransport:
+    id = "mytransport"
+    description = "Custom transport integration"
+
+    def check_setup(self, *, config_path: Path) -> SetupResult:
+        # Validate configuration
+        return SetupResult(issues=[], config_path=config_path)
+
+    def interactive_setup(self, *, force: bool) -> bool:
+        # Guide user through setup
+        return True
+
+    def lock_token(self, *, transport_config: dict, config_path: Path) -> str | None:
+        # Return unique token to prevent parallel runs
+        return transport_config.get("user_id")
+
+    def build_and_run(
+        self,
+        *,
+        transport_config: dict,
+        config_path: Path,
+        runtime: TransportRuntime,
+        final_notify: bool,
+        default_engine_override: str | None,
+    ) -> None:
+        # Start transport loop
+        pass
+
+BACKEND = MyTransport()
+```
+
+<Tip>
+Most transports should delegate message handling to `handle_message()` from `takopi.api`. See the [Write a Plugin](/reference/write-a-plugin) guide for details.
+</Tip>
+
+## Command Backends
+
+### CommandBackend Protocol
+
+```python
+from takopi.api import CommandBackend, CommandContext, CommandResult
+
+class MyCommand:
+    id = "hello"
+    description = "Say hello"
+
+    async def handle(self, ctx: CommandContext) -> CommandResult | None:
+        name = ctx.args[0] if ctx.args else "world"
+        return CommandResult(text=f"Hello, {name}!")
+
+BACKEND = MyCommand()
+```
+
+### CommandContext
+
+Provides context for command execution:
+
+<ParamField path="command" type="str">
+  The command ID (e.g., "hello")
+</ParamField>
+
+<ParamField path="text" type="str">
+  Full command text including the `/` prefix
+</ParamField>
+
+<ParamField path="args_text" type="str">
+  Everything after the command name
+</ParamField>
+
+<ParamField path="args" type="tuple[str, ...]">
+  Space-separated arguments
+</ParamField>
+
+<ParamField path="message" type="MessageRef">
+  Reference to the incoming message
+</ParamField>
+
+<ParamField path="reply_to" type="MessageRef | None">
+  Reference to the message being replied to
+</ParamField>
+
+<ParamField path="reply_text" type="str | None">
+  Text of the replied-to message
+</ParamField>
+
+<ParamField path="config_path" type="Path | None">
+  Path to active `takopi.toml`
+</ParamField>
+
+<ParamField path="plugin_config" type="dict">
+  Plugin configuration from `[plugins.<id>]`
+</ParamField>
+
+<ParamField path="runtime" type="TransportRuntime">
+  Runtime for engine/project resolution
+</ParamField>
+
+<ParamField path="executor" type="CommandExecutor">
+  Executor for sending messages or running engines
+</ParamField>
+
+### CommandExecutor
+
+Provides methods for sending messages and running engines:
+
+```python
+# Send a simple message
+await ctx.executor.send("Hello from command")
+
+# Run an engine and emit results
+result = await ctx.executor.run_one(
+    RunRequest(prompt="Implement feature X"),
+    mode="emit"  # or "capture" to collect output
+)
+
+# Run multiple engines in parallel
+results = await ctx.executor.run_many(
+    [RunRequest(prompt=p) for p in prompts],
+    parallel=True
+)
+```
+
+## Helper Utilities
+
+### Configuration
+
+```python
+from takopi.api import HOME_CONFIG_PATH, read_config, write_config, ConfigError
+
+# Read config
+config = read_config(HOME_CONFIG_PATH)
+model = config.get("claude", {}).get("model")
+
+# Write config atomically
+write_config(HOME_CONFIG_PATH, {"claude": {"model": "opus-4"}})
+```
+
+### Logging
+
+```python
+from takopi.api import get_logger, bind_run_context
+
+logger = get_logger(__name__)
+logger.info("starting run", engine="claude", prompt_len=42)
+
+# Bind context to all log entries in this thread
+bind_run_context(engine="claude", session="abc123")
+```
+
+### Path Utilities
+
+```python
+from takopi.api import set_run_base_dir, reset_run_base_dir
+
+# Set working directory for path relativization
+set_run_base_dir("/home/user/project")
+try:
+    # Paths will be displayed relative to base dir
+    pass
+finally:
+    reset_run_base_dir()
+```
+
+## Plugin Discovery
+
+```python
+from takopi.api import list_backends, get_command, list_command_ids
+
+# List available engine backends
+backends = list_backends()
+for backend in backends:
+    print(backend.id, backend.install_cmd)
+
+# Get a command backend
+cmd = get_command("hello")
+
+# List all command IDs
+command_ids = list_command_ids()
+```
+
+## Validation
+
+Use the CLI to validate plugin discovery:
+
+```bash
+# List discovered plugins
+takopi plugins
+
+# Validate plugin loading
+takopi plugins --load
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Write a Plugin" icon="code" href="/reference/write-a-plugin">
+    Step-by-step guide to creating your first plugin
+  </Card>
+  <Card title="Add a Runner" icon="rocket" href="/reference/add-a-runner">
+    Create a custom engine runner for new AI backends
+  </Card>
+</CardGroup>

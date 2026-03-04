@@ -1,0 +1,659 @@
+---
+title: Specification
+description: Normative behavior specifications for Takopi v0.22.3
+---
+
+<Note>
+This document is **normative**. The words **MUST**, **SHOULD**, and **MAY** express requirements per RFC 2119.
+</Note>
+
+## Scope
+
+Takopi v0.22.3 specifies:
+
+- A **Telegram** bot bridge that runs an agent **Runner** and posts:
+  - a throttled, edited **progress message**
+  - a **final message** with the final answer and a resume line
+- **Thread continuation** via a **resume command** embedded in chat messages
+- **Parallel runs across different threads**
+- **Serialization within a thread** (no concurrent runs on the same thread)
+- **Automatic runner selection** among multiple engines based on ResumeLine (with a configurable default for new threads)
+- A Takopi-owned **normalized event model** produced by runners and consumed by renderers/bridge
+
+**Out of scope for v0.22.3:**
+- Non-Telegram clients (Slack/Discord/etc.)
+- Token-by-token streaming of the assistant's final answer
+- Engines/runners that cannot provide **stable action IDs** within a run
+
+## Terminology
+
+<Accordion title="Core Terms">
+  - **EngineId**: string identifier of an engine (e.g., `"codex"`, `"claude"`, `"pi"`)
+  - **Runner**: Takopi adapter that executes an engine process and yields **Takopi events**
+  - **Thread**: a single engine-side conversation, identified in Takopi by a **ResumeToken**
+  - **ResumeToken**: Takopi-owned thread identifier `{ engine: EngineId, value: str }`
+  - **ResumeLine**: a runner-owned string embedded in chat that represents a ResumeToken
+  - **Run**: a single invocation of `Runner.run(prompt, resume)`
+  - **TakopiEvent**: a normalized event emitted by a runner and consumed by renderers/bridge
+</Accordion>
+
+<Accordion title="Message Terms">
+  - **Progress message**: a Telegram message that is periodically edited during a run
+  - **Final message**: a Telegram message that includes run status, final answer, and resume line
+</Accordion>
+
+## Resume Tokens and Resume Lines
+
+### Canonical Resume Line Format
+
+<Warning>
+The canonical ResumeLine embedded in chat **MUST** be the engine's CLI resume command.
+</Warning>
+
+**Engine Resume Formats:**
+
+```bash
+# Claude
+claude --resume <id>
+
+# Codex
+codex resume <id>
+
+# Pi
+pi --session <token>
+
+# OpenCode
+opencode run --session <id> -- <prompt>
+```
+
+ResumeLine **MUST** resume the interactive session when the engine offers both interactive and headless modes. It **MUST NOT** point to a headless/batch command that requires a new prompt.
+
+### ResumeToken Schema
+
+Takopi owns the normalized ResumeToken structure (see model.py:32):
+
+```python
+@dataclass(frozen=True, slots=True)
+class ResumeToken:
+    engine: str  # EngineId
+    value: str
+```
+
+### Runner Resume Codec
+
+Each runner **MUST** implement three methods:
+
+<Tabs>
+  <Tab title="format_resume">
+    ```python
+    def format_resume(token: ResumeToken) -> str:
+        """Format token as CLI resume command."""
+    ```
+    
+    **Requirements:**
+    - MUST fail if `token.engine != runner.engine`
+    - MUST return valid CLI command for resuming session
+  </Tab>
+  <Tab title="extract_resume">
+    ```python
+    def extract_resume(text: str) -> ResumeToken | None:
+        """Extract resume token from text."""
+    ```
+    
+    **Requirements:**
+    - MUST return `None` if cannot confidently parse resume line
+    - MUST only extract tokens for its own engine
+  </Tab>
+  <Tab title="is_resume_line">
+    ```python
+    def is_resume_line(line: str) -> bool:
+        """Detect if line contains resume command."""
+    ```
+    
+    **Requirements:**
+    - Used for truncation protection
+    - MUST detect lines containing resume commands
+  </Tab>
+</Tabs>
+
+### Bridge Resume Resolution
+
+Given `text` (user message), optional `reply_text` (the message being replied to), and an ordered list of available runners:
+
+<Steps>
+  <Step title="Poll current message">
+    For each runner in order, attempt `extract_resume(text)`. Choose the **first** runner that returns a non-`None` token and stop.
+  </Step>
+  <Step title="Poll reply message">
+    If not found and `reply_text` is present, repeat step 1 for `reply_text`.
+  </Step>
+  <Step title="Use default engine">
+    If still not found, the run **MUST** start with `resume=None` (new thread) on the default runner.
+  </Step>
+</Steps>
+
+<Info>
+See [Engine Selection](#configuration-and-engine-selection) for default engine precedence rules.
+</Info>
+
+## Normalized Event Model
+
+### Design Principle
+
+<Note>
+**Decision:** Events are trusted after normalization. Runners are responsible for emitting well-formed Takopi events. Consumers (renderer/bridge) SHOULD assume validity and MAY fail fast on invariant violations.
+</Note>
+
+### Supported Event Types
+
+Takopi **MUST** support these event types (see model.py:22):
+
+- `started`
+- `action`
+- `completed`
+
+**Minimal runner mode is supported:**
+- A runner MAY emit only `started` and `completed`
+- If `action` events are emitted, `phase="completed"` alone is valid (no requirement to emit `started`/`updated` phases)
+
+### Event Schemas
+
+All events **MUST** include `engine: EngineId` and `type`.
+
+<Tabs>
+  <Tab title="started">
+    ```python
+    @dataclass(frozen=True, slots=True)
+    class StartedEvent:
+        type: Literal["started"] = "started"
+        engine: EngineId
+        resume: ResumeToken  # Required
+        title: str | None = None
+        meta: dict[str, Any] | None = None
+    ```
+    
+    **Emission rules:**
+    - If runner obtains a ResumeToken, it MUST emit exactly one `started` event
+    - The runner MAY emit `action` events before `started` (e.g., pre-init warnings)
+    - Consumers MUST NOT assume `started` is the first event
+  </Tab>
+  <Tab title="action">
+    ```python
+    @dataclass(frozen=True, slots=True)
+    class ActionEvent:
+        type: Literal["action"] = "action"
+        engine: EngineId
+        action: Action  # See Action Schema
+        phase: Literal["started", "updated", "completed"]
+        ok: bool | None = None  # Typically on phase="completed"
+        message: str | None = None
+        level: Literal["debug", "info", "warning", "error"] | None = None
+    ```
+    
+    **Phase semantics:**
+    - `started`: Action initiated
+    - `updated`: Progress update (may be emitted multiple times)
+    - `completed`: Action finished (MUST include `ok` field)
+    
+    <Info>`phase="completed"` alone is valid (no requirement to emit prior phases).</Info>
+  </Tab>
+  <Tab title="completed">
+    ```python
+    @dataclass(frozen=True, slots=True)
+    class CompletedEvent:
+        type: Literal["completed"] = "completed"
+        engine: EngineId
+        ok: bool  # Overall run success/failure
+        answer: str  # Final assistant answer (MAY be empty)
+        resume: ResumeToken | None = None  # Final token (new or existing)
+        error: str | None = None  # Fatal error message
+        usage: dict[str, Any] | None = None  # Telemetry/usage
+    ```
+    
+    **Emission rules:**
+    - If run reaches `started`, then terminates under runner's control, MUST emit exactly one `completed` event
+    - `completed` MUST be the last event
+    - If runner never obtains ResumeToken (fatal failure before session init), it MAY emit no `started` and no `completed`
+  </Tab>
+</Tabs>
+
+### Action Schema
+
+<Warning>
+Actions **MUST** have stable IDs within a run. The same underlying action MUST keep the same `Action.id` across events.
+</Warning>
+
+```python
+@dataclass(frozen=True, slots=True)
+class Action:
+    id: str  # Must be stable and unique within run
+    kind: str  # See ActionKind below
+    title: str
+    detail: dict[str, Any]  # Freeform detail object
+```
+
+**Stability requirements:**
+- Within a single run, the same underlying action MUST keep the same `Action.id` across events
+- `Action.id` values MUST be unique within a run
+- IDs do **not** need to be stable across different runs/resumes
+
+**Action kinds** SHOULD come from this extensible set (see model.py:10):
+
+```python
+type ActionKind = Literal[
+    "command",     # Shell command execution
+    "tool",        # Tool/function call
+    "file_change", # File edit/create/delete
+    "web_search",  # Web search query
+    "subagent",    # Agent/task delegation
+    "note",        # Informational note
+    "turn",        # Conversation turn
+    "warning",     # Warning message
+    "telemetry",   # Telemetry event
+]
+```
+
+Unknown kinds MAY be rendered as `note`. The `detail` field is freeform; no per-kind schema is required.
+
+<Tip>
+User-visible warnings/errors SHOULD be surfaced as `action` events (typically `kind="warning"` or `kind="note"`, `phase="completed"`, `ok=False`) rather than introducing new event types.
+</Tip>
+
+## Runner Protocol and Concurrency
+
+### Runner Protocol
+
+Runners **MUST** implement this protocol (see runner.py:1):
+
+```python
+class Runner(Protocol):
+    engine: str  # EngineId
+
+    def run(
+        self,
+        prompt: str,
+        resume: ResumeToken | None,
+    ) -> AsyncIterator[TakopiEvent]:
+        ...
+```
+
+### Per-Thread Serialization
+
+<Warning>
+**Core Invariant:** At most **one** active run may operate on the same `ThreadKey` at a time.
+</Warning>
+
+**Definitions:**
+
+```python
+ThreadKey(resume) := f"{resume.engine}:{resume.value}"
+```
+
+**Concurrency rules:**
+- Runs for different ThreadKeys **MAY** run in parallel
+- Runs for the same ThreadKey **MUST** be queued and executed sequentially
+- This invariant **MUST** be enforced by the runner implementation even if used outside the Telegram bridge
+
+**New thread rule** (`resume is None`):
+
+When the runner learns the new thread's ResumeToken, it **MUST**:
+1. Acquire the per-thread lock for that token
+2. Do so **before emitting** `started(resume=token)`
+
+### Event Delivery Semantics
+
+<Tabs>
+  <Tab title="Ordering">
+    Events MUST be yielded in the order produced by the runner.
+  </Tab>
+  <Tab title="Backpressure">
+    The runner MUST NOT spawn unbounded background tasks per event. Yielding must respect consumer backpressure.
+  </Tab>
+  <Tab title="Cancellation">
+    If the consumer stops iterating early (cancel/break/exception), the runner MUST:
+    - Abort the run best-effort
+    - Terminate subprocess via SIGTERM
+    - Release any held locks/resources
+  </Tab>
+</Tabs>
+
+## Bridge (Telegram Orchestration)
+
+### Responsibilities
+
+The bridge **MUST**:
+- Receive Telegram updates
+- Resolve resume token (per [Resume Resolution](#bridge-resume-resolution))
+- Schedule runs per thread (per [Scheduling](#scheduling))
+- Start runner execution with cancellation support
+- Maintain a progress message while avoiding excessive edits
+- Publish a final message containing status, answer, and resume line (when known)
+- Support `/cancel` for in-flight runs
+
+The bridge **MUST NOT**:
+- Parse engine-native streams/events
+- Embed engine-specific rules beyond calling runner resume extraction/formatting
+
+<Info>**Queue depth:** There is no queue depth limit; all prompts are accepted.</Info>
+
+### Scheduling
+
+**Definitions:**
+
+```python
+Job := (chat_id, user_msg_id, text, resume: ResumeToken | None)
+```
+
+**Required behavior:**
+
+<Steps>
+  <Step title="Queue by thread">
+    For `resume != None`, the bridge MUST enqueue jobs into `pending_by_thread[ThreadKey(resume)]`.
+  </Step>
+  <Step title="Sequential execution">
+    For each ThreadKey, exactly one worker (or equivalent mechanism) MUST drain the queue sequentially.
+  </Step>
+  <Step title="Worker lifecycle">
+    A worker MUST exit when its queue is empty; the bridge SHOULD avoid retaining state for inactive threads.
+  </Step>
+  <Step title="Bounded concurrency">
+    The implementation MUST avoid spawning one long-lived task per queued job.
+  </Step>
+</Steps>
+
+**Runs that start as new threads:**
+
+If a job starts with `resume=None` and later yields `started(resume=token)`, the bridge MUST treat that run as the in-flight job for `ThreadKey(token)` until it completes (for scheduling and cancellation routing).
+
+### Progress Message Behavior
+
+<Tabs>
+  <Tab title="Initial Message">
+    The bridge SHOULD send an initial progress message quickly (e.g., "Running…").
+  </Tab>
+  <Tab title="Edit Throttling">
+    The bridge SHOULD avoid excessive edits and respect transport constraints (implementation-defined).
+  </Tab>
+  <Tab title="Content Deduplication">
+    The bridge SHOULD skip edits when rendered content is unchanged.
+  </Tab>
+  <Tab title="Resume Line">
+    Once `started` is observed, the progress view SHOULD include the canonical ResumeLine.
+  </Tab>
+</Tabs>
+
+### Final Message Requirements
+
+The final output **MUST** include:
+- A status line (`done` / `error` / `cancelled`)
+- The final `answer` (if any)
+- The ResumeLine if known (and **MUST** include it if `started` was received)
+
+### Cancellation
+
+<Warning>
+The bridge **MUST** allow users to cancel a run in progress.
+</Warning>
+
+**Cancellation mechanism:**
+
+1. User sends `/cancel` in reply to the progress message
+2. Bridge terminates the runner process via **SIGTERM**
+3. Bridge stops further progress edits
+4. Bridge publishes a "cancelled" status message
+5. Bridge SHOULD include the ResumeLine if known
+
+<Info>Any additional text after `/cancel` is ignored.</Info>
+
+### Telegram Markdown + Truncation
+
+The bridge **MUST**:
+- Escape/prepare Telegram markdown correctly
+- Enforce Telegram message length limits (including after escaping)
+- Avoid truncating away the ResumeLine (using `runner.is_resume_line()`)
+
+**If truncation is required:**
+- The bridge **MUST** keep the ResumeLine intact
+- The bridge **SHOULD** preserve the beginning of the content and insert an ellipsis at the truncation point
+
+### Crash/Error Handling
+
+<Tabs>
+  <Tab title="Runner Crash">
+    If the runner crashes or exits uncleanly:
+    - Bridge MUST publish an error status message
+    - If `started` was received, bridge MUST include the ResumeLine in error message
+  </Tab>
+  <Tab title="Subprocess Failure">
+    If agent CLI fails to start or crashes:
+    - Runner yields error event (typically `action` with `kind="warning"`)
+    - Bridge renders error and publishes final message
+  </Tab>
+</Tabs>
+
+## Renderer
+
+### Responsibilities
+
+Renderers **MUST**:
+- Be deterministic functions/state machines over Takopi events + internal renderer state
+- Produce Telegram-ready markdown (or markdown + entities)
+- Tolerate `action` events that are "completed-only" (no prior `started`/`updated`)
+
+Renderers **MUST NOT**:
+- Depend on engine-native event formats
+- Call Telegram APIs
+- Perform blocking I/O
+
+### Action Update Collapsing
+
+<Info>
+If multiple `action` events share the same `Action.id`, renderers SHOULD treat later `started`/`updated` events as updates (replace the prior running line rather than appending).
+</Info>
+
+## Configuration and Engine Selection
+
+### Default Engine Configuration
+
+Takopi **MUST** support configuring a **default engine** used to start new threads (`resume=None`).
+
+**If not configured:**
+- The default engine is implementation-defined
+- Reference implementation defaults to `codex`
+
+### Auto-Router Mode
+
+If no engine subcommand is provided, Takopi **MUST** run in **auto-router** mode:
+- New threads use the configured default engine
+- Resumed threads are routed based on ResumeLine extraction (polls all runners)
+
+If an engine subcommand is provided, Takopi **MUST** still use the auto-router, but it overrides the configured default engine for new threads.
+
+### Chat-Level Engine Override
+
+Users **MAY** prefix the first non-empty line with `/{engine}` (e.g., `/claude`, `/codex`, or `/pi`) to select the engine for a **new** thread.
+
+**Rules:**
+- Bridge MUST strip that directive from the prompt before invoking the runner
+- If a ResumeToken is resolved from the message or reply, it MUST take precedence and the `/{engine}` directive MUST be ignored
+
+### Engine Selection Precedence
+
+When no ResumeToken is resolved, engine selection **MUST** follow this precedence:
+
+<Steps>
+  <Step title="Explicit directive">
+    `/{engine}` directive in message
+  </Step>
+  <Step title="Topic default">
+    Forum topic override (if any, stored per `chat_id + thread_id`)
+  </Step>
+  <Step title="Chat default">
+    Chat override (if any, stored per `chat_id`)
+  </Step>
+  <Step title="Project default">
+    Project default engine (if configured for the resolved context)
+  </Step>
+  <Step title="Global default">
+    Global default engine from config
+  </Step>
+</Steps>
+
+### Command Menu (Telegram)
+
+Takopi **SHOULD** keep the bot's slash-command menu in sync at startup by calling `setMyCommands`.
+
+**The command list MUST include:**
+- `cancel` — cancel the current run
+- One entry per configured engine
+- One entry per configured project alias that is a valid Telegram command
+
+**Constraints:**
+- The command list MUST NOT include commands the bot does not support
+- Command descriptions SHOULD be terse and lowercase
+- The command list SHOULD be capped at 100 entries per Telegram's limit
+- If config exceeds limit, implementations SHOULD warn and truncate while still handling all commands at runtime
+
+## Lockfile (Single-Instance Enforcement)
+
+<Warning>
+Takopi **MUST** prevent multiple instances from racing `getUpdates` offsets for the same bot token.
+</Warning>
+
+### Lock File Location
+
+The lock file **MUST** be stored at `<config_path>.lock`.
+
+**For default config path:**
+```
+~/.takopi/takopi.toml  → config file
+~/.takopi/takopi.lock  → lock file
+```
+
+### Lock File Format
+
+The lock file **MUST** contain JSON with (see lockfile.py:14):
+
+```json
+{
+  "pid": 12345,
+  "token_fingerprint": "a3f5c8d2e1"
+}
+```
+
+- `pid: int` — the process ID holding the lock
+- `token_fingerprint: str` — SHA256 hash of the bot token, truncated to 10 characters
+
+### Lock Acquisition Rules
+
+<Tabs>
+  <Tab title="No existing lock">
+    If the lock file does not exist, acquire and write the lock.
+  </Tab>
+  <Tab title="Stale lock (dead PID)">
+    If the lock file exists and the PID is dead (not running), replace the lock.
+  </Tab>
+  <Tab title="Different bot">
+    If the lock file exists and the token fingerprint differs, replace the lock.
+  </Tab>
+  <Tab title="Lock held">
+    If the lock file exists, the PID is alive, and the fingerprint matches, **fail with an error** instructing the user to stop the other instance.
+  </Tab>
+</Tabs>
+
+### Lock Release
+
+The lock file **SHOULD** be removed on clean shutdown. Stale locks from crashed processes are handled by the acquisition rules above.
+
+## Testing Requirements
+
+Tests **MUST** cover:
+
+<Accordion title="1. Runner Contract">
+  - If a token is obtained: exactly one `started`
+  - Action schema validity (required fields; stable unique IDs within run)
+  - Event ordering preserved
+  - `completed` emitted and last for controlled termination after `started`
+</Accordion>
+
+<Accordion title="2. Runner Serialization">
+  - Concurrent runs for the same ResumeToken serialize
+  - `resume=None` runs acquire the per-thread lock once token is known and before emitting `started`
+</Accordion>
+
+<Accordion title="3. Bridge Per-Thread Scheduling">
+  - FIFO per ThreadKey
+  - Second job for same thread does not start until first completes
+</Accordion>
+
+<Accordion title="4. Progress Throttling">
+  - Edits not more frequent than configured interval
+  - No edit when content unchanged
+  - Truncation preserves ResumeLine
+</Accordion>
+
+<Accordion title="5. Cancellation">
+  - `/cancel` terminates run and produces "cancelled" status
+  - ResumeLine included if known
+</Accordion>
+
+<Accordion title="6. Renderer Formatting">
+  - Completed-only actions render correctly
+  - Repeated events for same Action.id collapse as intended
+</Accordion>
+
+<Accordion title="7. Auto-Router Engine Selection">
+  - Resume lines for non-default engines detected and routed correctly
+  - Polls all runners
+  - New threads use configured default engine, with CLI subcommand overriding it
+</Accordion>
+
+<Note>Test tooling SHOULD include event factories, deterministic/fake time, and a script/mock runner.</Note>
+
+## Version History
+
+<Accordion title="v0.22.3 (2026-03-02)">
+  No normative changes; align spec version with the v0.22.3 release.
+</Accordion>
+
+<Accordion title="v0.22.0 - v0.22.2">
+  No normative changes; version alignment releases.
+</Accordion>
+
+<Accordion title="v0.10.0 (2026-01-08)">
+  Require Telegram command menus to include valid project aliases and warn/truncate when exceeding 100 commands.
+</Accordion>
+
+<Accordion title="v0.8.0 (2026-01-05)">
+  - Add `subagent` action kind for agent/task delegation tools
+  - Add lockfile specification for single-instance enforcement
+</Accordion>
+
+<Accordion title="v0.4.0 (2026-01-01)">
+  Add auto-router engine selection by polling all runners to decode resume lines; add configurable default engine for new threads (subcommand overrides default).
+</Accordion>
+
+<Accordion title="v0.3.0 (2026-01-01)">
+  Require runners to implement explicit resume formatting/extraction/detection and treat runners as authoritative for resume tokens/lines.
+</Accordion>
+
+<Accordion title="v0.2.0 (2025-12-31)">
+  Initial minimal Takopi specification (Telegram bridge + runner protocol + normalized events + resume support).
+</Accordion>
+
+## Related Documentation
+
+<CardGroup cols={2}>
+  <Card title="Architecture" icon="sitemap" href="/reference/architecture">
+    System architecture and component interactions
+  </Card>
+  <Card title="Plugin API" icon="code" href="/reference/plugin-api">
+    Public API for plugin development
+  </Card>
+  <Card title="Routing & Sessions" icon="route" href="/reference/architecture">
+    Session management and engine routing
+  </Card>
+  <Card title="Context Resolution" icon="compass" href="/reference/directives">
+    Project and worktree context resolution
+  </Card>
+</CardGroup>

@@ -1,0 +1,265 @@
+---
+title: Topics
+description: Bind Telegram forum threads to project and branch contexts
+icon: comments
+---
+
+Topics bind Telegram **forum threads** to a project/branch context. Each topic keeps its own session and default engine, which is ideal for teams or multi-project work.
+
+<Info>
+  If you chose the **workspace** workflow during onboarding, topics are already enabled. This guide covers advanced topic configuration and usage.
+</Info>
+
+## Why Use Topics
+
+<CardGroup cols={2}>
+  <Card title="Isolation" icon="lock">
+    Keep each thread tied to a specific repo + branch
+  </Card>
+  <Card title="Team Collaboration" icon="users">
+    Avoid context collisions in busy team chats
+  </Card>
+  <Card title="Per-Topic Engines" icon="robot">
+    Set a default engine per topic with `/agent set`
+  </Card>
+  <Card title="Session Management" icon="clock-rotate-left">
+    Independent conversation sessions per thread
+  </Card>
+</CardGroup>
+
+## Requirements Checklist
+
+Before enabling topics, ensure:
+
+- The chat is a **forum-enabled supergroup**
+- **Topics are enabled** in the group settings
+- The bot is an **admin** with **Manage Topics** permission
+- If you want topics in project chats, set `projects.<alias>.chat_id`
+
+<Note>
+  If you didn't choose workspace during onboarding and want to enable topics now:
+  1. Create a group and enable topics in group settings
+  2. Add your bot as admin with "Manage Topics" permission
+  3. Update your config to enable topics (see below)
+</Note>
+
+## Enabling Topics
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set transports.telegram.topics.enabled true
+    takopi config set transports.telegram.topics.scope "auto"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [transports.telegram.topics]
+    enabled = true
+    scope = "auto" # auto | main | projects | all
+    ```
+  </Tab>
+</Tabs>
+
+### Scope Configuration
+
+The `scope` setting determines where topics are available:
+
+<Accordion title="Scope Options">
+  - **auto** (default): uses `projects` if any project chats exist, otherwise `main`
+  - **main**: topics only in the main `chat_id`
+  - **projects**: topics only in project chats (`projects.<alias>.chat_id`)
+  - **all**: topics available in both the main chat and project chats
+</Accordion>
+
+```python
+def _resolve_topics_scope_raw(
+    scope: str, chat_id: int, project_chat_ids: Iterable[int]
+) -> tuple[str, frozenset[int]]:
+    project_ids = set(project_chat_ids)
+    if scope == "auto":
+        scope = "projects" if project_ids else "main"
+    if scope == "main":
+        return scope, frozenset({chat_id})
+    if scope == "projects":
+        return scope, frozenset(project_ids)
+    if scope == "all":
+        return scope, frozenset({chat_id, *project_ids})
+    raise ValueError(f"Invalid topics.scope: {scope!r}")
+```
+
+## Creating and Binding Topics
+
+Run this inside a forum topic thread:
+
+```
+/topic <project> @branch
+```
+
+### Examples
+
+- In the main chat: `/topic backend @feat/api`
+- In a project chat: `/topic @feat/api` (project is implied)
+
+Takopi will bind the topic and rename it to match the context.
+
+<Tip>
+  The topic title is automatically generated from the project alias and branch name.
+</Tip>
+
+## Managing Topic Context
+
+### Inspect Current Binding
+
+```
+/ctx
+```
+
+Shows the current project and branch binding for the topic.
+
+### Update Binding
+
+```
+/ctx set <project> @branch
+```
+
+### Clear Binding
+
+```
+/ctx clear
+```
+
+<Note>
+  Outside topics (private chats or main group chats), `/ctx` binds the chat context instead of a topic.
+</Note>
+
+## Topic Title Generation
+
+Topics are automatically renamed based on their context:
+
+```python
+def _topic_title(*, runtime: TransportRuntime, context: RunContext) -> str:
+    project = (
+        runtime.project_alias_for_key(context.project)
+        if context.project is not None
+        else ""
+    )
+    if context.branch:
+        if project:
+            return f"{project} @{context.branch}"
+        return f"@{context.branch}"
+    return project or "topic"
+```
+
+### Title Examples
+
+- Project + Branch: `backend @feat/api`
+- Branch only: `@feat/api`
+- Project only: `backend`
+- Default: `topic`
+
+## Session Management
+
+### Reset a Topic Session
+
+Use `/new` inside the topic to clear stored sessions for that thread:
+
+```
+/new
+```
+
+### Set Default Engine
+
+Use `/agent set` inside the topic:
+
+```
+/agent set claude
+```
+
+This sets the default engine for all messages in this topic.
+
+## State Storage
+
+Topic bindings and sessions are stored in:
+
+```
+telegram_topics_state.json
+```
+
+## Validation and Setup
+
+Topics are validated on startup:
+
+```python
+async def _validate_topics_setup_for(
+    *,
+    bot: BotClient,
+    topics: TelegramTopicsSettings,
+    chat_id: int,
+    project_chat_ids: Iterable[int],
+) -> None:
+    if not topics.enabled:
+        return
+    me = await bot.get_me()
+    if me is None:
+        raise ConfigError("failed to fetch bot id for topics validation.")
+    bot_id = me.id
+    scope, chat_ids = _resolve_topics_scope_raw(topics.scope, chat_id, project_chat_ids)
+    if scope == "projects" and not chat_ids:
+        raise ConfigError(
+            "topics enabled but no project chats are configured; "
+            'set projects.<alias>.chat_id for forum chats or use scope="main".'
+        )
+
+    for chat_id in chat_ids:
+        chat = await bot.get_chat(chat_id)
+        if chat is None:
+            raise ConfigError(
+                f"failed to fetch chat info for topics validation ({chat_id})."
+            )
+        if chat.type != "supergroup":
+            raise ConfigError(
+                "topics enabled but chat is not a supergroup "
+                f"(chat_id={chat_id}); convert the group and enable topics."
+            )
+        if chat.is_forum is not True:
+            raise ConfigError(
+                "topics enabled but chat does not have topics enabled "
+                f"(chat_id={chat_id}); turn on topics in group settings."
+            )
+```
+
+<Warning>
+  The bot must be promoted to admin with "Manage Topics" permission for topics to work.
+</Warning>
+
+## Common Issues and Fixes
+
+<Accordion title='"topics commands are only available..."'>
+  Your `scope` does not include this chat. Update `topics.scope` to include the chat.
+</Accordion>
+
+<Accordion title='"chat is not a supergroup" / "topics enabled but chat does not have topics"'>
+  Convert the group to a supergroup and enable topics in group settings.
+</Accordion>
+
+<Accordion title='"bot lacks manage topics permission"'>
+  Promote the bot to admin and grant Manage Topics permission.
+</Accordion>
+
+## Related Pages
+
+<CardGroup cols={2}>
+  <Card title="Projects and Branches" icon="folder-tree" href="/tutorials/projects-and-branches">
+    Learn about project routing
+  </Card>
+  <Card title="Route by Chat" icon="message" href="/reference/directives">
+    Associate chats with projects
+  </Card>
+  <Card title="Chat Sessions" icon="comments" href="/features/chat-sessions">
+    Automatic conversation continuity
+  </Card>
+  <Card title="Multi-Engine Workflows" icon="robot" href="/tutorials/multi-engine">
+    Use different engines per topic
+  </Card>
+</CardGroup>

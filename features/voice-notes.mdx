@@ -1,0 +1,249 @@
+---
+title: Voice Notes
+description: Transcribe voice messages and run them as text commands
+icon: microphone
+---
+
+Enable transcription so voice notes become normal text runs. Takopi supports OpenAI's Whisper API for voice transcription, with optional local server support.
+
+## Enabling Transcription
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set transports.telegram.voice_transcription true
+    takopi config set transports.telegram.voice_transcription_model "gpt-4o-mini-transcribe"
+
+    # local OpenAI-compatible transcription server (optional)
+    takopi config set transports.telegram.voice_transcription_base_url "http://localhost:8000/v1"
+    takopi config set transports.telegram.voice_transcription_api_key "local"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [transports.telegram]
+    voice_transcription = true
+    voice_transcription_model = "gpt-4o-mini-transcribe" # optional
+    voice_transcription_base_url = "http://localhost:8000/v1" # optional
+    voice_transcription_api_key = "local" # optional
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  Set `OPENAI_API_KEY` in your environment (or `voice_transcription_api_key` in config).
+</Note>
+
+## Configuration Options
+
+### Model Selection
+
+The default model is `gpt-4o-mini-transcribe`. You can override this:
+
+```toml
+[transports.telegram]
+voice_transcription_model = "whisper-1"
+```
+
+### Local Transcription Server
+
+To use a local OpenAI-compatible Whisper server:
+
+```toml
+[transports.telegram]
+voice_transcription_base_url = "http://localhost:8000/v1"
+voice_transcription_api_key = "local"
+```
+
+<Info>
+  This keeps engine requests on their own base URL without relying on `OPENAI_BASE_URL`. If your server requires a specific model name, set `voice_transcription_model` (for example, `whisper-1`).
+</Info>
+
+## How It Works
+
+When you send a voice note, Takopi:
+
+1. Downloads the voice file from Telegram
+2. Sends it to the configured transcription service
+3. Runs the transcribed text as a normal text message
+4. If transcription fails, you'll get an error message and the run is skipped
+
+## Implementation Details
+
+### Transcription Service
+
+```python
+class OpenAIVoiceTranscriber:
+    def __init__(
+        self,
+        *,
+        base_url: str | None = None,
+        api_key: str | None = None,
+    ) -> None:
+        self._base_url = base_url
+        self._api_key = api_key
+
+    async def transcribe(self, *, model: str, audio_bytes: bytes) -> str:
+        audio_file = io.BytesIO(audio_bytes)
+        audio_file.name = "voice.ogg"
+        async with AsyncOpenAI(
+            base_url=self._base_url,
+            api_key=self._api_key,
+            timeout=120,
+        ) as client:
+            response = await client.audio.transcriptions.create(
+                model=model,
+                file=audio_file,
+            )
+        return response.text
+```
+
+### Transcription Flow
+
+```python
+async def transcribe_voice(
+    *,
+    bot: BotClient,
+    msg: TelegramIncomingMessage,
+    enabled: bool,
+    model: str,
+    max_bytes: int | None = None,
+    reply: Callable[..., Awaitable[None]],
+    transcriber: VoiceTranscriber | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+) -> str | None:
+    voice = msg.voice
+    if voice is None:
+        return msg.text
+    if not enabled:
+        await reply(text=VOICE_TRANSCRIPTION_DISABLED_HINT)
+        return None
+    if (
+        max_bytes is not None
+        and voice.file_size is not None
+        and voice.file_size > max_bytes
+    ):
+        await reply(text="voice message is too large to transcribe.")
+        return None
+    file_info = await bot.get_file(voice.file_id)
+    if file_info is None:
+        await reply(text="failed to fetch voice file.")
+        return None
+    audio_bytes = await bot.download_file(file_info.file_path)
+    if audio_bytes is None:
+        await reply(text="failed to download voice file.")
+        return None
+    if max_bytes is not None and len(audio_bytes) > max_bytes:
+        await reply(text="voice message is too large to transcribe.")
+        return None
+    if transcriber is None:
+        transcriber = OpenAIVoiceTranscriber(base_url=base_url, api_key=api_key)
+    try:
+        return await transcriber.transcribe(model=model, audio_bytes=audio_bytes)
+    except OpenAIError as exc:
+        logger.error(
+            "openai.transcribe.error",
+            error=str(exc),
+            error_type=exc.__class__.__name__,
+        )
+        await reply(text=str(exc).strip() or "voice transcription failed")
+        return None
+```
+
+<Accordion title="Error Handling">
+  The transcription process handles multiple error scenarios:
+  - File too large (configurable via `max_bytes`)
+  - Failed to fetch file info from Telegram
+  - Failed to download file
+  - OpenAI API errors
+  - General runtime/OS errors
+</Accordion>
+
+## Behavior
+
+### Success Flow
+
+1. Voice note received
+2. File downloaded from Telegram
+3. Audio sent to transcription service
+4. Text transcription returned
+5. Message processed as normal text input
+
+### Failure Flow
+
+1. Voice note received
+2. Transcription fails (network, API error, etc.)
+3. Error message sent to user
+4. Run is skipped
+
+<Warning>
+  If transcription fails, the voice note is not processed as a command.
+</Warning>
+
+## Voice Message Format
+
+Voice files are downloaded in Telegram's native format (OGG) and sent to the transcription service:
+
+```python
+audio_file = io.BytesIO(audio_bytes)
+audio_file.name = "voice.ogg"
+```
+
+## Disabled State Hint
+
+If voice transcription is disabled and a user sends a voice note:
+
+```python
+VOICE_TRANSCRIPTION_DISABLED_HINT = (
+    "voice transcription is disabled. enable it in config:\n"
+    "```toml\n"
+    "[transports.telegram]\n"
+    "voice_transcription = true\n"
+    "```"
+)
+```
+
+<Tip>
+  The error message includes configuration instructions to help users enable the feature.
+</Tip>
+
+## Configuration Validation
+
+The CLI doctor command validates voice transcription setup:
+
+```python
+if not settings.voice_transcription:
+    return
+api_key = settings.voice_transcription_api_key
+if api_key:
+    DoctorCheck("voice transcription", "ok", "voice_transcription_api_key set")
+```
+
+## Use Cases
+
+<CardGroup cols={2}>
+  <Card title="Mobile Workflows" icon="mobile">
+    Send voice commands while away from keyboard
+  </Card>
+  <Card title="Hands-Free" icon="hand">
+    Issue commands without typing
+  </Card>
+  <Card title="Quick Notes" icon="note-sticky">
+    Rapid input for urgent tasks
+  </Card>
+  <Card title="Accessibility" icon="universal-access">
+    Alternative input method for users who prefer voice
+  </Card>
+</CardGroup>
+
+## Related Pages
+
+<CardGroup cols={2}>
+  <Card title="Config Reference" icon="gear" href="/reference/configuration">
+    Complete configuration options
+  </Card>
+  <Card title="Chat Sessions" icon="comments" href="/features/chat-sessions">
+    Conversation continuity
+  </Card>
+</CardGroup>

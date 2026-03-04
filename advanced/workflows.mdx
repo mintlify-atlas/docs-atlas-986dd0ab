@@ -1,0 +1,306 @@
+---
+title: Workflows
+description: Understanding and choosing the right Takopi workflow for your use case
+---
+
+Takopi provides three pre-configured workflows that automatically set up conversation mode, topics, and resume line visibility. Each workflow is optimized for a specific use case.
+
+## The Three Workflows
+
+During [onboarding](/tutorials/installation), you choose one of these workflows:
+
+| Workflow | Session mode | Topics | Resume lines | Best for |
+|----------|--------------|--------|--------------|----------|
+| **assistant** | chat | off | hidden | Single developer, private chat |
+| **workspace** | chat | on | hidden | Teams, multiple projects/branches |
+| **handoff** | stateless | off | shown | Terminal-based workflow |
+
+### Assistant Workflow
+
+**What it does:** Creates an ongoing chat assistant that auto-resumes conversations.
+
+**Configuration:**
+- `session_mode = "chat"`
+- `topics.enabled = false`
+- `show_resume_line = false`
+
+**Best for:**
+- Solo developers working in private chats
+- Single project/branch workflows
+- Users who want a clean, assistant-like experience
+
+**Usage pattern:**
+
+<CodeGroup>
+```text You
+explain what this repo does
+```
+
+```text Takopi
+done · codex · 8s
+...
+```
+
+```text You
+now add tests
+```
+</CodeGroup>
+
+Takopi automatically treats the second message as a continuation. Use `/new` to start a fresh session:
+
+```
+/new
+```
+
+<Note>
+The `/new` command clears the session but keeps any bound context (project/branch).
+</Note>
+
+### Workspace Workflow
+
+**What it does:** Maps forum topics to repo/branch contexts for team collaboration.
+
+**Configuration:**
+- `session_mode = "chat"`
+- `topics.enabled = true`
+- `topics.scope = "auto"`
+- `show_resume_line = false`
+
+**Best for:**
+- Teams working on multiple projects
+- Organizations using Telegram groups
+- Managing multiple branches simultaneously
+
+**Requirements:**
+- A Telegram supergroup with topics enabled
+- Bot added as admin with "manage topics" permission
+
+**Usage pattern:**
+
+Each forum topic becomes an independent workspace bound to a project and branch:
+
+```text Topic: happian @memory-box
+store artifacts forever
+→ done · codex · 10s · step 4
+
+also freeze them
+→ done · codex · 6s · step 2
+```
+
+```text Topic: takopi @master
+fix the routing bug
+→ done · codex · 12s · step 3
+```
+
+<Info>
+Topics automatically maintain separate conversation contexts. See [Forum topics](/features/topics) for setup details.
+</Info>
+
+### Handoff Workflow
+
+**What it does:** Stateless reply-to-continue pattern with visible resume tokens.
+
+**Configuration:**
+- `session_mode = "stateless"`
+- `topics.enabled = false`
+- `show_resume_line = true`
+
+**Best for:**
+- Terminal-first developers
+- Users who want explicit session control
+- Workflows that switch between chat and CLI
+
+**Usage pattern:**
+
+Every message is independent until you reply to it:
+
+<CodeGroup>
+```text You
+make it go back in time
+```
+
+```text Takopi
+done · codex · 8s · step 3
+codex resume abc123
+```
+
+```text You (replying to previous message)
+more than once
+```
+
+```text Takopi
+done · codex · 8s · step 5
+codex resume abc123
+```
+</CodeGroup>
+
+Copy the resume line to continue in terminal:
+
+```bash
+codex resume abc123
+```
+
+<Tip>
+Resume lines work across chat and terminal, making handoff workflow perfect for switching contexts.
+</Tip>
+
+## When to Use Each Workflow
+
+<Accordion title="Choose assistant if...">
+- You work solo in a private chat
+- You want a clean, assistant-like experience
+- You primarily work on one project at a time
+- You don't need terminal resume tokens
+</Accordion>
+
+<Accordion title="Choose workspace if...">
+- Your team collaborates in Telegram groups
+- You manage multiple projects and branches
+- You want topic-based isolation
+- You have a forum-enabled supergroup
+</Accordion>
+
+<Accordion title="Choose handoff if...">
+- You frequently switch between chat and terminal
+- You want explicit control over session continuity
+- You prefer stateless, reply-based conversations
+- You need visible resume tokens for CLI handoff
+</Accordion>
+
+## How Workflows Configure Settings
+
+Workflows are implemented in the onboarding process (`src/takopi/telegram/onboarding.py:819-834`):
+
+```python
+if state.persona == "workspace":
+    state.session_mode = "chat"
+    state.topics_enabled = True
+    state.topics_scope = "auto"
+    state.show_resume_line = False
+elif state.persona == "assistant":
+    state.session_mode = "chat"
+    state.topics_enabled = False
+    state.show_resume_line = False
+else:  # handoff
+    state.session_mode = "stateless"
+    state.topics_enabled = False
+    state.show_resume_line = True
+```
+
+These settings are written to `~/.takopi/takopi.toml`.
+
+## Switching Between Workflows
+
+### Re-run Onboarding
+
+The simplest way to switch workflows is to re-run onboarding:
+
+```bash
+takopi --onboard
+```
+
+This will guide you through picking a new workflow and update your configuration.
+
+### Manual Configuration
+
+You can also manually adjust the settings:
+
+<Tabs>
+<Tab title="Switch to assistant">
+```bash
+takopi config set transports.telegram.session_mode "chat"
+takopi config set transports.telegram.show_resume_line false
+takopi config set transports.telegram.topics.enabled false
+```
+</Tab>
+
+<Tab title="Switch to workspace">
+```bash
+takopi config set transports.telegram.session_mode "chat"
+takopi config set transports.telegram.show_resume_line false
+takopi config set transports.telegram.topics.enabled true
+takopi config set transports.telegram.topics.scope "auto"
+```
+
+<Warning>
+Workspace workflow requires a forum-enabled supergroup. Run `takopi doctor` to validate your topics setup.
+</Warning>
+</Tab>
+
+<Tab title="Switch to handoff">
+```bash
+takopi config set transports.telegram.session_mode "stateless"
+takopi config set transports.telegram.show_resume_line true
+takopi config set transports.telegram.topics.enabled false
+```
+</Tab>
+</Tabs>
+
+### TOML Configuration
+
+Alternatively, edit `~/.takopi/takopi.toml` directly:
+
+<CodeGroup>
+```toml assistant
+[transports.telegram]
+session_mode = "chat"
+show_resume_line = false
+
+[transports.telegram.topics]
+enabled = false
+```
+
+```toml workspace
+[transports.telegram]
+session_mode = "chat"
+show_resume_line = false
+
+[transports.telegram.topics]
+enabled = true
+scope = "auto"
+```
+
+```toml handoff
+[transports.telegram]
+session_mode = "stateless"
+show_resume_line = true
+
+[transports.telegram.topics]
+enabled = false
+```
+</CodeGroup>
+
+## Hybrid Configurations
+
+You can mix and match settings for custom workflows:
+
+<Accordion title="Chat mode with visible resume lines">
+```toml
+[transports.telegram]
+session_mode = "chat"
+show_resume_line = true  # Enable reply-branching visibility
+```
+
+This gives you auto-resume with the option to branch conversations by replying to specific messages.
+</Accordion>
+
+<Accordion title="Topics with visible resume lines">
+```toml
+[transports.telegram]
+session_mode = "chat"
+show_resume_line = true
+
+[transports.telegram.topics]
+enabled = true
+scope = "projects"
+```
+
+Useful for teams who want topic isolation plus terminal handoff capability.
+</Accordion>
+
+## Related
+
+- [Conversation modes](/advanced/workflows) — Deep dive into session modes
+- [Forum topics](/features/topics) — Setting up workspace topics
+- [Chat sessions](/features/chat-sessions) — How auto-resume works
+- [Configuration reference](/reference/configuration) — All available settings

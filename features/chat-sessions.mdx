@@ -1,0 +1,141 @@
+---
+title: Chat Sessions
+description: Automatic conversation continuity with session management
+icon: comments
+---
+
+Chat sessions store resume tokens per engine and per chat, enabling automatic conversation continuity without manually replying to previous messages. Each session is scoped by chat and sender in group contexts.
+
+## How It Works
+
+Chat sessions store one resume token per engine per chat (per sender in group chats), so new messages can auto-resume without replying. Reply-to-continue still works and updates the stored session for that engine.
+
+<Info>
+  If you chose **assistant** or **workspace** during onboarding, chat sessions are already enabled. This guide covers how they work and how to customize them.
+</Info>
+
+## Enabling Chat Sessions
+
+If you chose **handoff** during onboarding and want to switch to chat mode:
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set transports.telegram.session_mode "chat"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [transports.telegram]
+    session_mode = "chat" # stateless | chat
+    ```
+  </Tab>
+</Tabs>
+
+With `session_mode = "chat"`, new messages in the chat continue the current thread automatically.
+
+## Session Management
+
+### Reset a Session
+
+Use `/new` to clear the stored session for the current scope:
+
+- In a private chat, it resets the chat
+- In a group, it resets **your** session in that chat
+- In a forum topic, it resets the topic session
+
+```
+/new
+```
+
+<Note>
+  See `/new` in [Commands & Directives](/reference/cli/overview) for more details.
+</Note>
+
+### Session Storage
+
+Sessions are stored in `telegram_chat_sessions_state.json` with the following structure:
+
+```python
+class _SessionState(msgspec.Struct, forbid_unknown_fields=False):
+    resume: str
+
+class _ChatState(msgspec.Struct, forbid_unknown_fields=False):
+    sessions: dict[str, _SessionState] = msgspec.field(default_factory=dict)
+
+class _ChatSessionsState(msgspec.Struct, forbid_unknown_fields=False):
+    version: int
+    cwd: str | None = None
+    chats: dict[str, _ChatState] = msgspec.field(default_factory=dict)
+```
+
+## Resume Lines and Branching
+
+Chat sessions do not remove reply-to-continue. If resume lines are visible, you can reply to any older message to branch the conversation.
+
+If you prefer a cleaner chat, hide resume lines:
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set transports.telegram.show_resume_line false
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [transports.telegram]
+    show_resume_line = false
+    ```
+  </Tab>
+</Tabs>
+
+## Group Chat Behavior
+
+In group chats, Takopi stores a session per sender, so different people can work independently in the same chat.
+
+<CardGroup cols={2}>
+  <Card title="Private Chats" icon="user">
+    One session per chat that auto-resumes for all messages
+  </Card>
+  <Card title="Group Chats" icon="users">
+    One session per sender, allowing parallel independent conversations
+  </Card>
+</CardGroup>
+
+## Working Directory Changes
+
+When `session_mode = "chat"` is enabled, Takopi clears stored chat sessions on startup if the current working directory differs from the one recorded in `telegram_chat_sessions_state.json`. This avoids resuming directory-bound sessions from a different project.
+
+```python
+async def sync_startup_cwd(self, cwd: Path) -> bool:
+    normalized = str(cwd.expanduser().resolve())
+    async with self._lock:
+        self._reload_locked_if_needed()
+        previous = self._state.cwd
+        cleared = False
+        if previous is not None and previous != normalized:
+            self._state.chats = {}
+            cleared = True
+        if previous != normalized:
+            self._state.cwd = normalized
+            self._save_locked()
+        return cleared
+```
+
+<Warning>
+  Changing working directories will clear all stored sessions to prevent context confusion.
+</Warning>
+
+## Related Pages
+
+<CardGroup cols={2}>
+  <Card title="Conversation Modes" icon="message" href="/advanced/workflows">
+    Learn about different conversation workflows
+  </Card>
+  <Card title="Forum Topics" icon="comments" href="/features/topics">
+    Bind threads to project contexts
+  </Card>
+  <Card title="Commands & Directives" icon="terminal" href="/reference/cli/overview">
+    Complete command reference
+  </Card>
+</CardGroup>

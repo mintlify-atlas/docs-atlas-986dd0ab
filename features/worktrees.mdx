@@ -1,0 +1,205 @@
+---
+title: Worktrees
+description: Run tasks in dedicated git worktrees per branch
+icon: code-branch
+---
+
+Use `@branch` to run tasks in a dedicated git worktree for that branch. Worktrees provide isolated working directories, allowing you to work on multiple branches simultaneously without switching contexts.
+
+## Enabling Worktrees
+
+Add a `worktrees_dir` (and optionally a base branch) to your project:
+
+<Tabs>
+  <Tab title="CLI">
+    ```bash
+    takopi config set projects.happy-gadgets.path "~/dev/happy-gadgets"
+    takopi config set projects.happy-gadgets.worktrees_dir ".worktrees"
+    takopi config set projects.happy-gadgets.worktree_base "master"
+    ```
+  </Tab>
+  <Tab title="TOML">
+    ```toml
+    [projects.happy-gadgets]
+    path = "~/dev/happy-gadgets"
+    worktrees_dir = ".worktrees"      # relative to project path
+    worktree_base = "master"          # base branch for new worktrees
+    ```
+  </Tab>
+</Tabs>
+
+<Info>
+  The `worktrees_dir` can be relative to the project path or an absolute path.
+</Info>
+
+## Running in a Branch Worktree
+
+Send a message with the `@branch` syntax:
+
+```
+/happy-gadgets @feat/memory-box freeze artifacts forever
+```
+
+Takopi will:
+1. Check if a worktree exists for `feat/memory-box`
+2. Create one if it doesn't exist
+3. Run the task in that worktree directory
+
+## Worktree Creation Logic
+
+The `ensure_worktree` function handles automatic worktree creation:
+
+```python
+def ensure_worktree(project: ProjectConfig, branch: str) -> Path:
+    root = project.path
+    if not root.exists():
+        raise WorktreeError(f"project path not found: {root}")
+
+    branch = _sanitize_branch(branch)
+    worktrees_root = project.worktrees_root
+    worktree_path = worktrees_root / branch
+    _ensure_within_root(worktrees_root, worktree_path)
+
+    if worktree_path.exists():
+        if not git_is_worktree(worktree_path):
+            raise WorktreeError(f"{worktree_path} exists but is not a git worktree")
+        return worktree_path
+
+    worktrees_root.mkdir(parents=True, exist_ok=True)
+
+    # Check if branch exists locally
+    if git_ok(
+        ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
+        cwd=root,
+    ):
+        _git_worktree_add(root, worktree_path, branch)
+        return worktree_path
+
+    # Check if branch exists on remote
+    if git_ok(
+        ["show-ref", "--verify", "--quiet", f"refs/remotes/origin/{branch}"],
+        cwd=root,
+    ):
+        _git_worktree_add(
+            root,
+            worktree_path,
+            branch,
+            base_ref=f"origin/{branch}",
+            create_branch=True,
+        )
+        return worktree_path
+
+    # Create new branch from base
+    base = project.worktree_base or resolve_default_base(root)
+    if not base:
+        raise WorktreeError("cannot determine base branch for new worktree")
+
+    _git_worktree_add(
+        root,
+        worktree_path,
+        branch,
+        base_ref=base,
+        create_branch=True,
+    )
+    return worktree_path
+```
+
+<Accordion title="Worktree Resolution Strategy">
+  1. **Existing worktree**: Use the existing worktree if it already exists
+  2. **Local branch**: Checkout existing local branch into new worktree
+  3. **Remote branch**: Create local branch from remote and checkout
+  4. **New branch**: Create new branch from base branch and checkout
+</Accordion>
+
+## Git Configuration
+
+### Ignore Worktrees Directory
+
+If you use the default `.worktrees/` directory inside the repo, add it to a gitignore.
+One option is a global ignore:
+
+```bash
+git config --global core.excludesfile ~/.config/git/ignore
+echo ".worktrees/" >> ~/.config/git/ignore
+```
+
+<Tip>
+  Alternatively, use an absolute path for `worktrees_dir` outside your repository to avoid gitignore configuration.
+</Tip>
+
+## Branch Name Sanitization
+
+Branch names are sanitized to prevent path traversal attacks:
+
+```python
+def _sanitize_branch(branch: str) -> str:
+    cleaned = branch.strip()
+    if not cleaned:
+        raise WorktreeError("branch name cannot be empty")
+    if cleaned.startswith("/"):
+        raise WorktreeError("branch name cannot start with '/'")
+    for part in Path(cleaned).parts:
+        if part == "..":
+            raise WorktreeError("branch name cannot contain '..'")
+    return cleaned
+```
+
+<Warning>
+  Worktree paths are validated to ensure they remain within the configured worktrees directory.
+</Warning>
+
+## Context Persistence
+
+When project/worktree context is active, Takopi includes a `ctx:` footer in messages.
+When you reply, this context carries forward (you usually don't need to repeat `/<project-alias> @branch`).
+
+Example message footer:
+```
+ctx: happy-gadgets@feat/memory-box
+```
+
+## Working Directory Resolution
+
+The `resolve_run_cwd` function determines the working directory:
+
+```python
+def resolve_run_cwd(
+    context: RunContext | None,
+    *,
+    projects: ProjectsConfig,
+) -> Path | None:
+    if context is None or context.project is None:
+        return None
+    project = projects.projects.get(context.project)
+    if project is None:
+        raise WorktreeError(f"unknown project {context.project!r}")
+    if context.branch is None:
+        return project.path
+    branch = _sanitize_branch(context.branch)
+    if _matches_project_branch(project.path, branch):
+        return project.path
+    return ensure_worktree(project, branch)
+```
+
+<CardGroup cols={2}>
+  <Card title="No Branch Specified" icon="folder">
+    Use the project's main directory
+  </Card>
+  <Card title="Branch Specified" icon="code-branch">
+    Use or create a dedicated worktree
+  </Card>
+</CardGroup>
+
+## Related Pages
+
+<CardGroup cols={2}>
+  <Card title="Projects" icon="folder-tree" href="/features/projects">
+    Configure and manage projects
+  </Card>
+  <Card title="Context Resolution" icon="diagram-project" href="/reference/directives">
+    How Takopi resolves context
+  </Card>
+  <Card title="Topics" icon="comments" href="/features/topics">
+    Bind forum threads to branches
+  </Card>
+</CardGroup>

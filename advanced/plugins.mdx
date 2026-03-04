@@ -1,0 +1,350 @@
+---
+title: Plugin System
+description: Extend Takopi with custom engines, transports, and commands
+---
+
+Takopi uses Python entrypoints to discover and load plugins without hard dependencies. This lets you add engines, transports, and commands without modifying Takopi itself.
+
+## Plugin Types
+
+Takopi supports three plugin types, each using a dedicated entrypoint group:
+
+<CardGroup cols={3}>
+<Card title="Engine Plugins" icon="terminal">
+Add support for new agent CLIs (runners that emit takopi events)
+</Card>
+
+<Card title="Transport Plugins" icon="message">
+Connect Takopi to messaging platforms like Slack or Discord
+</Card>
+
+<Card title="Command Plugins" icon="slash">
+Implement custom `/command` handlers for Telegram
+</Card>
+</CardGroup>
+
+## How Plugin Discovery Works
+
+Takopi uses **lazy discovery** for performance and reliability:
+
+<Steps>
+<Step title="List without loading">
+Takopi scans entrypoints and lists plugin IDs **without importing code**. This keeps `takopi --help` fast.
+</Step>
+
+<Step title="Load on demand">
+Plugins are imported only when:
+- Selected by routing (engine/transport)
+- Invoked as a command
+- Explicitly requested via `takopi plugins --load`
+</Step>
+
+<Step title="Fail gracefully">
+A broken third-party plugin won't brick the CLI. Use `takopi plugins --load` to surface import errors.
+</Step>
+</Steps>
+
+<Info>
+This design is implemented in `src/takopi/plugins.py:18-24`:
+
+```python
+# Lazy discovery prevents broken plugins from bricking the CLI
+def list_entrypoints(group, *, allowlist=None, reserved_ids=None):
+    by_name, _ = _discover_entrypoints(
+        group, allowlist=allowlist, reserved_ids=reserved_ids
+    )
+    return [by_name[name] for name in sorted(by_name)]
+```
+</Info>
+
+## Entrypoint Groups
+
+Plugins declare entrypoints in `pyproject.toml`:
+
+```toml
+[project.entry-points."takopi.engine_backends"]
+myengine = "myengine.backend:BACKEND"
+
+[project.entry-points."takopi.transport_backends"]
+mytransport = "mytransport.backend:BACKEND"
+
+[project.entry-points."takopi.command_backends"]
+mycommand = "mycommand.backend:BACKEND"
+```
+
+The entrypoint constants are defined in `src/takopi/plugins.py:12-14`:
+
+```python
+ENGINE_GROUP = "takopi.engine_backends"
+TRANSPORT_GROUP = "takopi.transport_backends"
+COMMAND_GROUP = "takopi.command_backends"
+```
+
+## Plugin Naming Rules
+
+Plugin IDs must match this regex (`src/takopi/ids.py`):
+
+```python
+ID_PATTERN = "^[a-z0-9_]{1,32}$"
+```
+
+<Warning>
+Plugin IDs:
+- Must be lowercase alphanumeric with underscores only
+- Cannot exceed 32 characters
+- Cannot collide with reserved names like `cancel`, `init`, `plugins`
+- Appear in user-facing surfaces (CLI subcommands, Telegram commands)
+</Warning>
+
+Takopi validates IDs during discovery and rejects invalid or duplicate names (`src/takopi/plugins.py:150-196`).
+
+## Installing Plugins
+
+### From PyPI
+
+Install plugin packages like any Python package:
+
+```bash
+uv tool install takopi-engine-acme
+uv tool install takopi-transport-slack
+```
+
+### From Source
+
+For local development:
+
+```bash
+cd my-plugin
+uv tool install --editable .
+```
+
+### Verify Installation
+
+List discovered plugins:
+
+```bash
+takopi plugins
+```
+
+Test plugin loading:
+
+```bash
+takopi plugins --load
+```
+
+<Tip>
+`takopi plugins --load` surfaces import errors and helps debug plugin issues.
+</Tip>
+
+## Managing Plugin Allowlists
+
+By default, Takopi loads **all** installed plugins. Use an allowlist to restrict which plugins are visible.
+
+### Configuration
+
+<Tabs>
+<Tab title="takopi config">
+```bash
+takopi config set plugins.enabled '["takopi-engine-acme", "takopi-transport-slack"]'
+```
+</Tab>
+
+<Tab title="toml">
+```toml
+[plugins]
+enabled = ["takopi-engine-acme", "takopi-transport-slack"]
+```
+</Tab>
+</Tabs>
+
+### How Allowlists Work
+
+Allowlists filter by **distribution name** (package metadata), not entrypoint name (`src/takopi/plugins.py:103-121`):
+
+```python
+def normalize_allowlist(allowlist):
+    if allowlist is None:
+        return None
+    cleaned = {
+        _CANONICAL_NAME_RE.sub("-", item.strip()).lower()
+        for item in allowlist
+        if item and item.strip()
+    }
+    return cleaned or None
+
+def is_entrypoint_allowed(ep, allowlist):
+    if allowlist is None:
+        return True
+    dist_name = entrypoint_distribution_name(ep)
+    if dist_name is None:
+        return False
+    return _CANONICAL_NAME_RE.sub("-", dist_name).lower() in allowlist
+```
+
+This design lets you:
+- Ship multiple entrypoints from one distribution
+- Enable/disable whole plugin packages
+
+<Note>
+If `plugins.enabled` is empty (`[]`), **all** installed plugins are loaded. Set it to a non-empty list to restrict.
+</Note>
+
+## Plugin Configuration
+
+### Engine Plugins
+
+Engine config lives under `[<engine-id>]`:
+
+<CodeGroup>
+```bash takopi config
+takopi config set myengine.model "gpt-4"
+takopi config set myengine.temperature 0.7
+```
+
+```toml toml
+[myengine]
+model = "gpt-4"
+temperature = 0.7
+```
+</CodeGroup>
+
+### Command Plugins
+
+Command config lives under `[plugins.<command-id>]`:
+
+<CodeGroup>
+```bash takopi config
+takopi config set plugins.hello.greeting "howdy"
+```
+
+```toml toml
+[plugins.hello]
+greeting = "howdy"
+```
+</CodeGroup>
+
+The config is available as `ctx.plugin_config` in the command handler.
+
+### Transport Plugins
+
+Transport config lives under `[transports.<transport-id>]`:
+
+```toml
+[transports.slack]
+bot_token = "xoxb-..."
+channel_id = "C1234567890"
+```
+
+## Common Plugin Issues
+
+<AccordionGroup>
+<Accordion title="Plugin not discovered">
+**Symptoms:** Plugin doesn't appear in `takopi plugins`
+
+**Causes:**
+1. Entrypoint group name incorrect
+2. Plugin not installed in the same environment as Takopi
+3. Distribution filtered by allowlist
+
+**Debug:**
+```bash
+# Check installed packages
+uv tool list
+
+# List discovered plugins
+takopi plugins
+
+# Check allowlist
+takopi config get plugins.enabled
+```
+</Accordion>
+
+<Accordion title="Plugin fails to load">
+**Symptoms:** Error when using plugin, works in `takopi plugins` but fails in `takopi plugins --load`
+
+**Causes:**
+1. Import error in plugin code
+2. Missing dependencies
+3. Backend object ID mismatch
+
+**Debug:**
+```bash
+# Surface import errors
+takopi plugins --load
+
+# Check plugin code
+python -c "from mypackage.backend import BACKEND; print(BACKEND.id)"
+```
+
+**Common fix:**
+```python
+# Backend ID must match entrypoint name
+BACKEND = EngineBackend(
+    id="myengine",  # Must match entrypoint name
+    build_runner=build_runner,
+)
+```
+</Accordion>
+
+<Accordion title="Duplicate plugin ID">
+**Symptoms:** Plugin rejected with "duplicate plugin id" error
+
+**Cause:** Multiple packages declare the same entrypoint name
+
+**Solution:** Uninstall conflicting package or use allowlist to filter:
+
+```bash
+takopi config set plugins.enabled '["preferred-package"]'
+```
+</Accordion>
+
+<Accordion title="Reserved plugin ID">
+**Symptoms:** Plugin rejected with "reserved plugin id" error
+
+**Cause:** Plugin ID collides with reserved command names
+
+**Solution:** Choose a different plugin ID. Reserved IDs include:
+- `cancel`, `init`, `plugins`, `doctor`, `config`
+- Engine IDs, project aliases
+- See `src/takopi/ids.py:RESERVED_CHAT_COMMANDS`
+</Accordion>
+</AccordionGroup>
+
+## Writing Your Own Plugins
+
+For detailed instructions on implementing plugins, see:
+
+- [Write a plugin](/reference/write-a-plugin) — Step-by-step guide
+- [Plugin API reference](/reference/plugin-api) — API contracts and types
+- [Plugin system design](/advanced/plugins) — Architecture details
+
+## Diagnostic Commands
+
+<CodeGroup>
+```bash List plugins
+# List discovered plugins (without loading)
+takopi plugins
+```
+
+```bash Load plugins
+# Load all plugins (surfaces import errors)
+takopi plugins --load
+```
+
+```bash Check allowlist
+# View current allowlist
+takopi config get plugins.enabled
+```
+
+```bash Clear allowlist
+# Remove allowlist (load all plugins)
+takopi config unset plugins.enabled
+```
+</CodeGroup>
+
+## Related
+
+- [Write a plugin](/reference/write-a-plugin)
+- [Plugin API reference](/reference/plugin-api)
+- [Plugin system explanation](/advanced/plugins)
+- [Configuration reference](/reference/configuration)

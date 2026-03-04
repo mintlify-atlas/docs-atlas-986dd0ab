@@ -1,0 +1,520 @@
+---
+title: Directives
+description: Control engine, project, and branch selection with inline directives
+---
+
+Directives are special prefixes in your messages that control how Takopi routes and executes your requests. They allow you to specify the engine, project, and branch without changing your configuration.
+
+## Overview
+
+Directives are parsed from the **first non-empty line** of your message. They must appear as a contiguous prefix at the start of the line.
+
+```
+/<engine> /<project> @<branch> your prompt here
+```
+
+All directives are optional. When omitted, Takopi uses defaults from your configuration.
+
+<Info>
+Directives are case-insensitive. `/Claude` and `/claude` are equivalent.
+</Info>
+
+## Engine directives
+
+Engine directives select which coding agent processes your request.
+
+### Syntax
+
+```
+/<engine-id>
+```
+
+### Available engines
+
+<ParamField path="/codex" type="directive">
+  Use the Codex engine (default).
+</ParamField>
+
+<ParamField path="/claude" type="directive">
+  Use the Claude Desktop engine.
+</ParamField>
+
+<ParamField path="/opencode" type="directive">
+  Use the OpenCode engine.
+</ParamField>
+
+<ParamField path="/pi" type="directive">
+  Use the Pi engine.
+</ParamField>
+
+### Examples
+
+<Tabs>
+  <Tab title="Inline">
+    ```
+    /claude Add error handling to the auth module
+    ```
+  </Tab>
+  <Tab title="Newline">
+    ```
+    /codex
+    Refactor the database connection pool
+    ```
+  </Tab>
+  <Tab title="With bot suffix">
+    ```
+    /claude@my_bot Add tests for user registration
+    ```
+    
+    The `@bot_name` suffix is stripped and ignored. This is useful in group chats to address specific bots.
+  </Tab>
+</Tabs>
+
+<Warning>
+Only one engine directive is allowed per message. Multiple engine directives will result in an error.
+</Warning>
+
+## Project directives
+
+Project directives select which repository to work in.
+
+### Syntax
+
+```
+/<project-alias>
+```
+
+The `<project-alias>` must match a project configured in `projects.*` in your config file.
+
+### Examples
+
+<Tabs>
+  <Tab title="Project only">
+    ```
+    /backend Fix the memory leak in the worker process
+    ```
+  </Tab>
+  <Tab title="Project + engine">
+    ```
+    /claude /backend Add logging to the API endpoints
+    ```
+  </Tab>
+  <Tab title="Order doesn't matter">
+    ```
+    /backend /claude Add logging to the API endpoints
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+Only one project directive is allowed per message. Multiple project directives will result in an error.
+</Warning>
+
+## Branch directives
+
+Branch directives specify which git worktree to use. If the worktree doesn't exist, Takopi creates it.
+
+### Syntax
+
+```
+@<branch>
+```
+
+### Worktree creation
+
+When you specify a branch that doesn't exist as a worktree:
+
+1. If a local branch exists: `git worktree add <path> <branch>`
+2. If a remote `origin/<branch>` exists: `git worktree add -b <branch> <path> origin/<branch>`
+3. Otherwise: `git worktree add -b <branch> <path> <base>`
+
+The `<base>` branch is determined by:
+1. `projects.<alias>.worktree_base` (if configured)
+2. `origin/HEAD` (if present)
+3. Current checked out branch
+4. `master` (if it exists)
+5. `main` (if it exists)
+
+### Examples
+
+<Tabs>
+  <Tab title="Simple branch">
+    ```
+    /backend @feat/new-api Implement the new webhook endpoint
+    ```
+  </Tab>
+  <Tab title="Nested branch">
+    ```
+    @feature/user-auth/oauth Add Google OAuth support
+    ```
+  </Tab>
+  <Tab title="Main checkout">
+    ```
+    /backend Run the test suite
+    ```
+    
+    Without `@branch`, runs in the main checkout (not a worktree).
+  </Tab>
+</Tabs>
+
+<Warning>
+**Branch validation rules:**
+- Must be non-empty
+- Must not start with `/`
+- Must not contain `..` path segments
+- May include `/` for nested directories
+- Resolved worktree path must stay within `worktrees_root`
+</Warning>
+
+## Special directives
+
+### /new
+
+The `/new` directive starts a fresh conversation without context from previous messages.
+
+```
+/new Explain how the authentication system works
+```
+
+<Info>
+In `session_mode = "stateless"`, all messages start fresh by default, so `/new` is not needed.
+</Info>
+
+## Combining directives
+
+Directives can be combined in any order. Parsing stops at the first non-directive token.
+
+### Examples
+
+<Expandable title="Engine + project + branch">
+  ```
+  /claude /backend @feat/api-v2 Add rate limiting
+  ```
+  
+  Uses Claude engine, backend project, and feat/api-v2 worktree.
+</Expandable>
+
+<Expandable title="Project + branch (default engine)">
+  ```
+  /frontend @fix/button-styles Update button hover states
+  ```
+  
+  Uses default engine (or project's default_engine), frontend project, and fix/button-styles worktree.
+</Expandable>
+
+<Expandable title="Engine only">
+  ```
+  /opencode Review the recent changes
+  ```
+  
+  Uses OpenCode engine with default project and no worktree.
+</Expandable>
+
+<Expandable title="Branch only (with ambient project)">
+  ```
+  @hotfix/security-patch Apply the security fix
+  ```
+  
+  Uses ambient project context from chat binding or previous message.
+</Expandable>
+
+## Context persistence
+
+When a run completes, Takopi appends a context footer to the response:
+
+<Tabs>
+  <Tab title="With branch">
+    ```
+    `ctx: backend @feat/new-api`
+    ```
+  </Tab>
+  <Tab title="Without branch">
+    ```
+    `ctx: backend`
+    ```
+  </Tab>
+</Tabs>
+
+### Reply behavior
+
+When you reply to a message with a `ctx:` footer:
+- **New directives are ignored**
+- The context from the `ctx:` line is used
+- This ensures continuity in threaded conversations
+
+<Expandable title="Example: Context persistence">
+  **Initial message:**
+  ```
+  /backend @feat/api-v2 /claude Add authentication
+  ```
+  
+  **Response includes:**
+  ```
+  `ctx: backend @feat/api-v2`
+  ```
+  
+  **Reply:**
+  ```
+  Add rate limiting too
+  ```
+  
+  This reply uses the same context (backend project, feat/api-v2 branch, claude engine) even without directives.
+</Expandable>
+
+## Chat bindings
+
+You can bind a Telegram chat to a project using `projects.<alias>.chat_id`.
+
+```toml
+[projects.backend]
+path = "~/dev/backend"
+chat_id = -1001234567890
+```
+
+Messages in that chat automatically use the bound project without needing `/<project>` directives.
+
+<Info>
+See [Route by chat](/reference/directives) for details on setting up chat bindings.
+</Info>
+
+## Directive precedence
+
+When multiple sources specify context, Takopi uses this precedence (highest to lowest):
+
+1. **Reply context** - `ctx:` line from the message being replied to
+2. **Chat binding** - Project bound to the current chat via `/ctx` command
+3. **Explicit directives** - `/<project>`, `/<engine>`, `@<branch>` in the message
+4. **Chat mapping** - Project configured with matching `chat_id`
+5. **Default configuration** - `default_project`, `default_engine`, etc.
+
+### Example precedence
+
+<Tabs>
+  <Tab title="Scenario 1: Reply wins">
+    **Config:**
+    ```toml
+    default_project = "backend"
+    ```
+    
+    **Replying to message with:**
+    ```
+    `ctx: frontend @feat/ui`
+    ```
+    
+    **Your message:**
+    ```
+    /backend @main Fix the bug
+    ```
+    
+    **Result:** Uses `frontend @feat/ui` (reply context), ignoring explicit directives.
+  </Tab>
+  
+  <Tab title="Scenario 2: Explicit directives">
+    **Config:**
+    ```toml
+    default_project = "backend"
+    default_engine = "codex"
+    ```
+    
+    **Your message:**
+    ```
+    /claude /frontend @dev Add tests
+    ```
+    
+    **Result:** Uses `claude` engine, `frontend` project, `dev` branch.
+  </Tab>
+  
+  <Tab title="Scenario 3: Defaults">
+    **Config:**
+    ```toml
+    default_project = "backend"
+    default_engine = "codex"
+    ```
+    
+    **Your message:**
+    ```
+    Add error handling
+    ```
+    
+    **Result:** Uses `codex` engine, `backend` project, no worktree (main checkout).
+  </Tab>
+</Tabs>
+
+## Parsing rules
+
+<ResponseField name="Rule 1" type="Position">
+  Directives are only parsed from the **first non-empty line** of the message. Directives on subsequent lines are treated as regular text.
+  
+  ```
+  /claude do this    ✅ Parsed
+  
+  /codex do this
+  /claude do that    ❌ Second line, not parsed
+  ```
+</ResponseField>
+
+<ResponseField name="Rule 2" type="Prefix">
+  Directives must be a **contiguous prefix**. Parsing stops at the first non-directive token.
+  
+  ```
+  /claude @main fix bug     ✅ All parsed
+  /claude fix @main bug     ❌ @main is not parsed
+  ```
+</ResponseField>
+
+<ResponseField name="Rule 3" type="Unknown">
+  Unknown directives stop parsing and are included in the prompt.
+  
+  ```
+  /unknown /claude hi       ❌ /unknown is not an engine or project
+  Result: prompt = "/unknown /claude hi"
+  ```
+</ResponseField>
+
+<ResponseField name="Rule 4" type="Uniqueness">
+  Only one of each directive type is allowed (one engine, one project, one branch).
+  
+  ```
+  /claude /codex hi         ❌ Error: multiple engine directives
+  /backend /frontend hi     ❌ Error: multiple project directives
+  @main @dev hi             ❌ Error: multiple @branch directives
+  ```
+</ResponseField>
+
+<ResponseField name="Rule 5" type="Case insensitivity">
+  Directives are matched case-insensitively.
+  
+  ```
+  /Claude === /claude === /CLAUDE    ✅ All equivalent
+  ```
+</ResponseField>
+
+## Reserved directives
+
+The following directives are reserved and cannot be used as project aliases:
+
+<Tabs>
+  <Tab title="CLI commands">
+    - `/config`
+    - `/doctor`
+    - `/init`
+    - `/plugins`
+  </Tab>
+  <Tab title="Chat commands">
+    - `/cancel`
+    - `/file`
+    - `/new`
+    - `/agent`
+    - `/model`
+    - `/reasoning`
+    - `/trigger`
+    - `/topic`
+    - `/ctx`
+  </Tab>
+</Tabs>
+
+<Warning>
+Project aliases cannot match engine IDs (codex, claude, opencode, pi) or reserved commands.
+</Warning>
+
+## Examples
+
+### Basic usage
+
+<Tabs>
+  <Tab title="Default everything">
+    ```
+    Implement user authentication
+    ```
+    Uses default engine and project from config.
+  </Tab>
+  
+  <Tab title="Specify engine">
+    ```
+    /claude Refactor the database layer
+    ```
+    Uses Claude engine, default project.
+  </Tab>
+  
+  <Tab title="Specify project">
+    ```
+    /backend Add monitoring
+    ```
+    Uses backend project, default engine.
+  </Tab>
+  
+  <Tab title="Specify branch">
+    ```
+    @hotfix/security Fix the XSS vulnerability
+    ```
+    Uses default project and engine with hotfix/security worktree.
+  </Tab>
+</Tabs>
+
+### Advanced usage
+
+<Tabs>
+  <Tab title="Full specification">
+    ```
+    /opencode /frontend @feat/new-design Implement the new header design
+    ```
+  </Tab>
+  
+  <Tab title="Newline separated">
+    ```
+    /claude /backend @feat/api-v2
+    
+    Add OpenAPI documentation for all endpoints
+    with examples and error responses
+    ```
+  </Tab>
+  
+  <Tab title="Multiple projects">
+    ```
+    /frontend @feat/ui Update button styles
+    ```
+    
+    Then in a different message:
+    ```
+    /backend @feat/api Add authentication endpoint
+    ```
+  </Tab>
+</Tabs>
+
+### Common patterns
+
+<Tabs>
+  <Tab title="Quick fixes">
+    ```
+    @hotfix/bug-123 Fix the login issue
+    ```
+    Creates/uses hotfix/bug-123 worktree with ambient project.
+  </Tab>
+  
+  <Tab title="Feature development">
+    ```
+    /backend @feat/payments /claude
+    
+    Implement Stripe payment integration
+    ```
+  </Tab>
+  
+  <Tab title="Code review">
+    ```
+    /claude Review the recent authentication changes
+    ```
+  </Tab>
+  
+  <Tab title="Testing">
+    ```
+    /backend @main Run the integration tests
+    ```
+  </Tab>
+</Tabs>
+
+## Related
+
+- [Configuration](/reference/configuration) - Set default engine and project
+- [Context Resolution](/reference/directives) - How Takopi resolves run context
+- [Projects](/features/projects) - Configure and use projects
+- [Worktrees](/features/worktrees) - Work with git worktrees

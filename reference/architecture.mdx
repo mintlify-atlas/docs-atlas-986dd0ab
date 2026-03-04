@@ -1,0 +1,587 @@
+---
+title: Architecture
+description: System architecture overview, component responsibilities, and execution flows
+---
+
+## Overview
+
+Takopi is organized into distinct architectural layers that separate concerns between user interaction, orchestration, agent execution, and transport protocols. This design enables parallel execution across threads while maintaining strict serialization within individual conversation sessions.
+
+<Info>
+The architecture enforces a core invariant: **at most one active run may operate on the same thread at a time**, while different threads execute in parallel.
+</Info>
+
+## System Layers
+
+The system is divided into seven primary layers:
+
+| Layer | Components | Responsibility |
+|-------|------------|----------------|
+| **CLI** | `cli.py` | Entry point, config loading, lock file management |
+| **Plugins** | `plugins.py`, `engines.py`, `transports.py`, `commands.py`, `api.py` | Entrypoint discovery, plugin loading, public API boundary |
+| **Orchestration** | `router.py`, `scheduler.py`, `config.py` | Engine selection, job queuing, project configuration |
+| **Bridge** | `telegram/bridge.py`, `runner_bridge.py` | Message handling, execution coordination |
+| **Runner** | `runner.py`, `runners/*.py`, `schemas/*.py` | Agent CLI subprocess management, JSONL parsing, event translation |
+| **Transport** | `transport.py`, `presenter.py`, `telegram/client.py` | Telegram API integration, message rendering |
+| **Domain** | `model.py`, `progress.py`, `events.py` | Event types, action tracking, domain model |
+
+## Layer Diagram
+
+```mermaid
+flowchart TB
+    subgraph CLI["CLI Layer"]
+        cli[cli.py]
+        cli_desc["Entry point, config loading, lock file"]
+    end
+
+    subgraph Plugins["Plugin Layer"]
+        entrypoints[plugins.py<br/>entrypoint discovery]
+        engines[engines.py]
+        transports[transports.py]
+        commands[commands.py]
+        api[api.py<br/>public plugin API]
+    end
+
+    subgraph Orchestration["Orchestration Layer"]
+        router[AutoRouter<br/>router.py]
+        scheduler[ThreadScheduler<br/>scheduler.py]
+        projects[ProjectsConfig<br/>config.py]
+        runtime[TransportRuntime<br/>transport_runtime.py]
+    end
+
+    subgraph Bridge["Bridge Layer"]
+        tg_bridge[telegram/bridge.py<br/>run_main_loop]
+        runner_bridge[runner_bridge.py<br/>handle_message]
+    end
+
+    subgraph Runner["Runner Layer"]
+        runner_proto[Runner Protocol<br/>runner.py]
+        runners[runners/<br/>claude, codex, opencode, pi]
+        schemas[schemas/<br/>JSONL decoders]
+    end
+
+    subgraph Transport["Transport Layer"]
+        transport[Transport Protocol]
+        presenter[Presenter Protocol]
+        tg_client[telegram/client.py]
+        tg_render[telegram/render.py]
+        markdown[markdown.py]
+    end
+
+    subgraph External["External"]
+        agent_clis[Agent CLIs<br/>claude, codex, pi]
+        telegram_api[Telegram Bot API]
+    end
+
+    cli --> router
+    cli --> scheduler
+    cli --> projects
+    cli --> engines
+    cli --> transports
+    cli --> commands
+    engines --> entrypoints
+    transports --> entrypoints
+    commands --> entrypoints
+    router --> runtime
+    projects --> runtime
+    router --> tg_bridge
+    scheduler --> tg_bridge
+    runtime --> tg_bridge
+    tg_bridge --> commands
+    tg_bridge --> runner_bridge
+    runner_bridge --> runner_proto
+    runner_proto --> runners
+    runners --> schemas
+    runners --> agent_clis
+    runner_bridge --> transport
+    runner_bridge --> presenter
+    transport --> tg_client
+    presenter --> tg_render
+    presenter --> markdown
+    tg_client --> telegram_api
+```
+
+## Plugin Architecture
+
+Takopi discovers plugins via Python entrypoints and keeps loading lazy to maintain CLI responsiveness:
+
+<Tabs>
+  <Tab title="Engine Backends">
+    Registered via `takopi.engine_backends` entrypoint group. Engine plugins provide adapters for agent CLI tools (Claude, Codex, Pi, OpenCode).
+  </Tab>
+  <Tab title="Transport Backends">
+    Registered via `takopi.transport_backends` entrypoint group. Currently Telegram is the primary transport.
+  </Tab>
+  <Tab title="Command Backends">
+    Registered via `takopi.command_backends` entrypoint group. Commands extend bot functionality with slash commands.
+  </Tab>
+</Tabs>
+
+<Note>
+Entrypoint names become plugin IDs, are validated up front (reserved names, regex), and are only loaded when needed. The public API for plugin authors lives in `takopi.api`.
+</Note>
+
+**Plugin ID Requirements:**
+- Must match regex: `^[a-z0-9_]{1,32}$`
+- Cannot conflict with reserved names (`cancel`, `init`, `plugins`)
+- Entrypoint name must match backend object's `id` attribute
+
+## Domain Model
+
+The core domain model defines events and actions that flow through the system:
+
+```mermaid
+classDiagram
+    class ResumeToken {
+        +engine: EngineId
+        +value: str
+    }
+
+    class Action {
+        +id: str
+        +kind: ActionKind
+        +title: str
+        +detail: dict
+    }
+
+    class StartedEvent {
+        +type: "started"
+        +engine: EngineId
+        +resume: ResumeToken
+        +title: str?
+    }
+
+    class ActionEvent {
+        +type: "action"
+        +engine: EngineId
+        +action: Action
+        +phase: started|updated|completed
+        +ok: bool?
+        +message: str?
+    }
+
+    class CompletedEvent {
+        +type: "completed"
+        +engine: EngineId
+        +ok: bool
+        +answer: str
+        +resume: ResumeToken?
+        +usage: dict?
+    }
+
+    StartedEvent --> ResumeToken
+    ActionEvent --> Action
+    CompletedEvent --> ResumeToken
+
+    note for Action "ActionKind: command | tool | file_change |\nweb_search | subagent | note | turn | warning | telemetry"
+```
+
+### Event Types
+
+Takopi normalizes agent CLI outputs into three event types (see events.py:1):
+
+<Accordion title="StartedEvent">
+  Emitted when an agent session begins and obtains a resume token.
+  
+  **Required fields:**
+  - `type`: always `"started"`
+  - `engine`: engine identifier
+  - `resume`: ResumeToken for thread continuation
+  
+  **Optional fields:**
+  - `title`: session title
+  - `meta`: additional metadata
+</Accordion>
+
+<Accordion title="ActionEvent">
+  Emitted for individual agent actions (tool calls, file edits, commands).
+  
+  **Required fields:**
+  - `type`: always `"action"`
+  - `engine`: engine identifier
+  - `action`: Action object with stable ID
+  - `phase`: `"started"`, `"updated"`, or `"completed"`
+  
+  **Optional fields:**
+  - `ok`: success status (typically on completed phase)
+  - `message`: user-facing message
+  - `level`: `"debug"`, `"info"`, `"warning"`, or `"error"`
+</Accordion>
+
+<Accordion title="CompletedEvent">
+  Emitted when an agent run finishes (success or failure).
+  
+  **Required fields:**
+  - `type`: always `"completed"`
+  - `engine`: engine identifier
+  - `ok`: overall run success status
+  - `answer`: final assistant response
+  
+  **Optional fields:**
+  - `resume`: updated resume token
+  - `error`: fatal error message
+  - `usage`: telemetry/usage statistics
+</Accordion>
+
+<Warning>
+Action IDs must be **stable and unique within a run**. The same underlying action must maintain the same ID across multiple events (`started` → `updated` → `completed`).
+</Warning>
+
+## Message Lifecycle
+
+The following sequence diagram illustrates how a user message flows through the system:
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Telegram
+    participant Bridge as telegram/bridge.py
+    participant Scheduler as ThreadScheduler
+    participant RunnerBridge as runner_bridge.py
+    participant Runner
+    participant AgentCLI as Agent CLI
+    participant Command as Command Plugin
+
+    User->>Telegram: Send message
+    Telegram->>Bridge: poll_incoming()
+
+    Bridge->>Bridge: Parse slash command
+    alt Command plugin
+        Bridge->>Command: handle(ctx)
+        Command->>RunnerBridge: run_one/run_many (optional)
+        RunnerBridge->>Telegram: Send progress/final
+    else Default routing
+        Bridge->>Bridge: Parse directives<br/>(/&lt;engine-id&gt;, /&lt;project-alias&gt;, @branch)
+        Bridge->>Bridge: Extract resume token<br/>from reply
+        Bridge->>Bridge: Resolve worktree<br/>(if @branch)
+
+        Bridge->>Scheduler: enqueue(ThreadJob)
+        Scheduler->>RunnerBridge: handle_message()
+
+        RunnerBridge->>Telegram: Send progress message
+        RunnerBridge->>Runner: run(prompt, resume)
+    end
+
+    Runner->>AgentCLI: Spawn subprocess
+
+    loop JSONL Stream
+        AgentCLI-->>Runner: JSONL event
+        Runner-->>RunnerBridge: TakopiEvent
+        RunnerBridge->>Telegram: Edit progress message
+    end
+
+    AgentCLI-->>Runner: Completed
+    Runner-->>RunnerBridge: CompletedEvent
+    RunnerBridge->>Telegram: Send final answer
+    RunnerBridge->>Telegram: Delete progress message
+```
+
+<Info>
+**Key orchestration points:**
+1. Bridge parses directives and extracts resume tokens
+2. Scheduler ensures per-thread serialization
+3. Runner spawns agent CLI subprocess and streams events
+4. RunnerBridge translates events and updates Telegram
+</Info>
+
+## Runner Execution Flow
+
+Runners manage agent CLI subprocesses and translate their output into normalized Takopi events:
+
+```mermaid
+flowchart TD
+    A[runner.run<br/>prompt, resume_token] --> B[Acquire Session Lock<br/>SessionLockMixin]
+
+    B --> C[Build Command]
+
+    C --> D{Engine?}
+    D -->|Claude| D1["claude --print --output-format stream-json<br/>[--resume id] prompt"]
+    D -->|Codex| D2["codex exec --json<br/>[resume &lt;token&gt;] -"]
+    D -->|Pi| D3["pi --print --mode json<br/>--session &lt;id&gt; &lt;prompt&gt;"]
+    D -->|OpenCode| D4["opencode run --format json<br/>[--session id] -- &lt;prompt&gt;"]
+
+    D1 --> E[Spawn Subprocess<br/>anyio.open_process]
+    D2 --> E
+    D3 --> E
+    D4 --> E
+
+    E --> F[Stream JSONL from stdout]
+
+    F --> G[Decode with msgspec]
+    G --> H[Translate to TakopiEvent]
+    H --> I[yield event]
+    I --> F
+
+    F -->|EOF| J[Return]
+```
+
+### Session Locking
+
+Runners implement per-thread serialization via the `SessionLockMixin` (runner.py:1):
+
+<Tabs>
+  <Tab title="Lock Acquisition">
+    - For existing threads: lock acquired immediately using `ThreadKey(resume)`
+    - For new threads: lock acquired **after** obtaining resume token from `StartedEvent`
+    - Lock held until run completes or crashes
+  </Tab>
+  <Tab title="ThreadKey Format">
+    ```python
+    ThreadKey(resume) := f"{resume.engine}:{resume.value}"
+    ```
+    This ensures runs for different engines don't block each other, even if they share the same value.
+  </Tab>
+  <Tab title="Concurrent Behavior">
+    - Different ThreadKeys: execute in parallel
+    - Same ThreadKey: queued and executed sequentially (FIFO)
+    - Prevents race conditions in agent state
+  </Tab>
+</Tabs>
+
+## Resume Token Flow
+
+Resume tokens enable thread continuation across messages:
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Bridge
+    participant Runner
+    participant CLI as Agent CLI
+
+    Note over User,CLI: New Conversation
+    User->>Bridge: "fix the bug"
+    Bridge->>Runner: run(prompt, None)
+    Runner->>CLI: claude "fix the bug"
+    CLI-->>Runner: StartedEvent(resume=abc123)
+    Runner-->>Bridge: Stream events
+    Bridge->>User: Final message with:<br/>claude --resume abc123<br/>ctx: project @branch
+
+    Note over User,CLI: Resume Conversation
+    User->>Bridge: Reply: "now add tests"
+    Bridge->>Bridge: extract_resume(reply_text)<br/>→ ResumeToken(claude, abc123)
+    Bridge->>Bridge: parse_ctx_line()<br/>→ project, branch
+    Bridge->>Runner: run("now add tests", token)
+    Runner->>CLI: claude --resume abc123 "now add tests"
+    CLI-->>Runner: Continues session
+    Runner-->>Bridge: Stream events
+    Bridge->>User: Final message
+```
+
+<Tip>
+Resume tokens are **engine-native CLI commands** (e.g., `claude --resume abc123`), not Takopi-specific syntax. This makes them directly usable from the command line.
+</Tip>
+
+### Resume Token Resolution
+
+The bridge resolves resume tokens by polling available runners (see specification.md:76):
+
+1. Attempt to extract from current message text (polls all runners)
+2. If not found, attempt to extract from replied-to message
+3. If still not found, start new thread with default engine
+
+Each runner implements:
+- `format_resume(token: ResumeToken) -> str` - Format token as CLI command
+- `extract_resume(text: str) -> ResumeToken | None` - Extract token from text
+- `is_resume_line(line: str) -> bool` - Detect resume lines for truncation protection
+
+## Thread Scheduling
+
+The `ThreadScheduler` (scheduler.py:1) ensures proper concurrency control:
+
+```mermaid
+flowchart TD
+    subgraph Incoming[Incoming Messages]
+        m1[Message 1<br/>new thread]
+        m2[Message 2<br/>reply to thread A]
+        m3[Message 3<br/>reply to thread A]
+        m4[Message 4<br/>new thread]
+    end
+
+    subgraph Scheduler[ThreadScheduler]
+        direction TB
+        q1[Thread A Queue]
+        q2[Thread B Queue]
+        q3[Thread C Queue]
+    end
+
+    subgraph Workers[Worker Tasks]
+        w1[Worker A]
+        w2[Worker B]
+        w3[Worker C]
+    end
+
+    m1 --> q2
+    m2 --> q1
+    m3 --> q1
+    m4 --> q3
+
+    q1 --> w1
+    q2 --> w2
+    q3 --> w3
+
+    w1 --> runner1[Runner.run]
+    w2 --> runner2[Runner.run]
+    w3 --> runner3[Runner.run]
+
+    note1[Jobs in same thread<br/>execute sequentially]
+    note2[Different threads<br/>execute in parallel]
+```
+
+**Scheduling Rules:**
+- No queue depth limit (all prompts accepted)
+- Per-thread FIFO ordering
+- Workers spawn on-demand and exit when queue is empty
+- Bounded concurrency (no per-job long-lived tasks)
+
+## Configuration Structure
+
+Configuration is stored in `~/.takopi/takopi.toml`:
+
+```mermaid
+flowchart LR
+    subgraph Config["~/.takopi/"]
+        toml[takopi.toml]
+        lock[takopi.lock]
+    end
+
+    subgraph toml_contents["takopi.toml"]
+        direction TB
+        global["transport<br/>default_engine<br/>default_project"]
+        telegram_cfg["[transports.telegram]<br/>bot_token = ...<br/>chat_id = ..."]
+        plugins_cfg["[plugins]<br/>enabled = [...]"]
+        plugins_extra["[plugins.mycommand]<br/>setting = ..."]
+        claude_cfg["[claude]<br/>model = ..."]
+        codex_cfg["[codex]<br/>model = ..."]
+        projects_cfg["[projects.alias]<br/>path = ...<br/>worktrees_dir = ...<br/>default_engine = ..."]
+    end
+
+    toml --> toml_contents
+```
+
+### Project Configuration
+
+Projects enable context-aware routing and worktree management (see config.py:61):
+
+```python
+@dataclass(frozen=True, slots=True)
+class ProjectConfig:
+    alias: str                    # Project identifier
+    path: Path                    # Repository root
+    worktrees_dir: Path          # Relative or absolute worktrees location
+    default_engine: str | None    # Override default engine
+    worktree_base: str | None    # Base branch for new worktrees
+    chat_id: int | None          # Bind project to specific chat
+```
+
+## Worktree Management
+
+Takopi automatically manages Git worktrees for branch-specific contexts (see worktrees.py:1):
+
+<Tabs>
+  <Tab title="Branch Resolution">
+    1. Check if current branch matches requested branch
+    2. Look for existing worktree at `worktrees_dir/branch`
+    3. If not found, check for local branch `refs/heads/branch`
+    4. If not found, check for remote branch `refs/remotes/origin/branch`
+    5. If not found, create new branch from `worktree_base` or default base
+  </Tab>
+  <Tab title="Worktree Creation">
+    ```bash
+    # For existing branch
+    git worktree add <path> <branch>
+    
+    # For new branch
+    git worktree add -b <branch> <path> <base-ref>
+    ```
+  </Tab>
+  <Tab title="Security">
+    - Branch names sanitized (no `..`, leading `/`)
+    - Worktree paths validated to be within `worktrees_dir`
+    - Path traversal attacks prevented
+  </Tab>
+</Tabs>
+
+**Example Usage:**
+```
+User: @feature-branch fix the bug in auth.py
+```
+Takopi creates/reuses worktree at `worktrees_dir/feature-branch` and runs the agent there.
+
+## Component Dependencies
+
+Internal module dependency graph:
+
+```mermaid
+flowchart TD
+    cli[cli.py] --> config[config.py]
+    cli --> engines[engines.py]
+    cli --> transports[transports.py]
+    cli --> commands[commands.py]
+    cli --> lockfile[lockfile.py]
+
+    engines --> plugins[plugins.py]
+    transports --> plugins
+    commands --> plugins
+
+    engines --> backends[backends.py]
+
+    backends --> runners[runners/]
+    backends --> runner[runner.py]
+
+    subgraph runners[runners/]
+        claude[claude.py]
+        codex[codex.py]
+        opencode[opencode.py]
+        pi[pi.py]
+    end
+
+    subgraph schemas[schemas/]
+        claude_s[claude.py]
+        codex_s[codex.py]
+        opencode_s[opencode.py]
+        pi_s[pi.py]
+    end
+
+    claude --> claude_s
+    codex --> codex_s
+    opencode --> opencode_s
+    pi --> pi_s
+
+    cli --> router[router.py]
+    tg_bridge --> runtime[transport_runtime.py]
+    runtime --> router
+    runtime --> config
+    tg_bridge --> commands
+
+    runner --> runner_bridge[runner_bridge.py]
+    runner_bridge --> tg_bridge
+
+    tg_bridge --> client[telegram/client.py]
+    tg_bridge --> render[telegram/render.py]
+
+    client --> transport[transport.py]
+
+    runner_bridge --> progress[progress.py]
+    runner_bridge --> events[events.py]
+
+    render --> presenter[presenter.py]
+    presenter --> markdown[markdown.py]
+```
+
+## Related Documentation
+
+<CardGroup cols={2}>
+  <Card title="Specification" icon="file-lines" href="/reference/specification">
+    Normative behavior specifications and requirements
+  </Card>
+  <Card title="Plugin System" icon="puzzle-piece" href="/advanced/plugins">
+    How plugins extend Takopi functionality
+  </Card>
+  <Card title="Routing & Sessions" icon="route" href="/reference/architecture">
+    Session management and engine routing
+  </Card>
+  <Card title="Plugin API" icon="code" href="/reference/plugin-api">
+    Public API for plugin development
+  </Card>
+</CardGroup>
