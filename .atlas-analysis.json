@@ -1,0 +1,113 @@
+{
+  "projectType": "cli-tool",
+  "projectName": "Takopi",
+  "projectDescription": "Telegram bridge for coding agents like Claude, Codex, OpenCode, and Pi with project management and worktree support.",
+  "theme": "almond",
+  "primaryColor": "#49131f",
+  "lightColor": "#fa9ab2",
+  "darkColor": "#9e4e64",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Tutorials",
+            "pages": [
+              "tutorials/installation",
+              "tutorials/first-run",
+              "tutorials/projects-and-branches",
+              "tutorials/multi-engine"
+            ]
+          },
+          {
+            "group": "Core Features",
+            "pages": [
+              "features/chat-sessions",
+              "features/projects",
+              "features/worktrees",
+              "features/topics",
+              "features/file-transfer",
+              "features/voice-notes",
+              "features/scheduled-tasks"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "advanced/workflows",
+              "advanced/plugins",
+              "advanced/troubleshooting"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "groups": [
+          {
+            "group": "CLI Commands",
+            "pages": [
+              "reference/cli/overview",
+              "reference/cli/init",
+              "reference/cli/config",
+              "reference/cli/doctor",
+              "reference/cli/plugins"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "reference/configuration",
+              "reference/directives"
+            ]
+          },
+          {
+            "group": "Plugin Development",
+            "pages": [
+              "reference/plugin-api",
+              "reference/write-a-plugin",
+              "reference/add-a-runner"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "reference/architecture",
+              "reference/specification"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Telegram bridge for Claude, Codex, OpenCode, and Pi coding agents",
+    "Multi-project and worktree management with git integration",
+    "Stateless session resume from chat or terminal",
+    "Real-time progress streaming of commands, tools, and file changes",
+    "Parallel execution across agent sessions with per-session queuing",
+    "Voice notes and file transfer support",
+    "Group chats and topics mapped to repo/branch contexts",
+    "Extensible plugin system for engines, transports, and commands"
+  ],
+  "publicApiSurface": [
+    "takopi (main CLI)",
+    "takopi init [alias]",
+    "takopi config list|get|set|unset",
+    "takopi doctor",
+    "takopi plugins",
+    "takopi chat-id",
+    "/codex, /claude, /opencode, /pi (engine directives)",
+    "/<project-alias> (project directive)",
+    "@branch (worktree directive)",
+    "/new (start new conversation)"
+  ]
+}
