@@ -1,0 +1,105 @@
+---
+title: takopi chat-id
+description: Get your Telegram chat ID for configuration
+---
+
+The `takopi chat-id` command captures your Telegram chat ID and displays it so you can add it to your configuration file.
+
+## Usage
+
+```bash
+takopi chat-id [options]
+```
+
+## Description
+
+This command starts a temporary Telegram bot that waits for you to send it a message. When you message the bot, it captures your chat ID and prints it to stdout, then exits.
+
+This is useful during setup when you need to find your chat ID for the `chat_id` configuration value.
+
+## Options
+
+<ParamField path="--token" type="string">
+  Telegram bot token to use.
+  
+  If not provided, uses the token from your config file (if available).
+</ParamField>
+
+<ParamField path="--project" type="string">
+  Project alias to print a chat_id snippet for.
+  
+  When provided, outputs a TOML snippet you can paste into your config file under the project configuration.
+</ParamField>
+
+## Examples
+
+### Basic usage
+
+Get your personal chat ID:
+
+```bash
+takopi chat-id --token YOUR_BOT_TOKEN
+```
+
+Send a message to the bot in Telegram, and you'll see output like:
+
+```text
+INFO     Waiting for a message...
+INFO     Received message from chat_id: 123456789
+123456789
+```
+
+### With existing config
+
+If you already have a bot token in your config file:
+
+```bash
+takopi chat-id
+```
+
+The command will use the token from `~/.takopi/takopi.toml`.
+
+### For a specific project
+
+Generate a TOML snippet for a project:
+
+```bash
+takopi chat-id --project myproject
+```
+
+Output:
+
+```toml
+[projects.myproject]
+chat_id = 123456789
+```
+
+You can paste this into your `takopi.toml` file.
+
+## When to use
+
+Use `takopi chat-id` when:
+
+- **Setting up for the first time** - To find your personal chat ID
+- **Adding a new chat** - To get the chat ID for a group or channel
+- **Configuring per-project chats** - To bind specific projects to specific chats
+- **Troubleshooting** - To verify your bot can receive messages
+
+<Info>
+Most users don't need this command because the [onboarding wizard](/tutorials/installation) automatically captures your chat ID during setup.
+</Info>
+
+## How it works
+
+1. The command starts a Telegram bot with the provided token
+2. It polls for incoming messages
+3. When you send any message to the bot, it captures the `chat_id`
+4. It prints the chat ID and exits
+
+The bot does not save any messages or continue running.
+
+## See also
+
+- [Installation guide](/tutorials/installation) - Complete setup with automatic chat ID capture
+- [Configuration reference](/reference/configuration) - Where to use chat IDs in config
+- [takopi doctor](/reference/cli/doctor) - Troubleshoot chat ID issues

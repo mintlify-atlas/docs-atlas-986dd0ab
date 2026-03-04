@@ -76,7 +76,8 @@
               "reference/cli/init",
               "reference/cli/config",
               "reference/cli/doctor",
-              "reference/cli/plugins"
+              "reference/cli/plugins",
+              "reference/cli/chat-id"
             ]
           },
           {

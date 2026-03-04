@@ -10,7 +10,7 @@ The Takopi CLI provides commands for managing your Telegram bridge for coding ag
 The `takopi` command is available after installing the package:
 
 ```bash
-pip install takopi
+uv tool install -U takopi
 ```
 
 ## Basic Usage
@@ -27,6 +27,7 @@ The Takopi CLI provides the following commands:
 - `takopi config` - Read and modify configuration
 - `takopi doctor` - Run configuration checks
 - `takopi plugins` - List and validate installed plugins
+- `takopi chat-id` - Get your Telegram chat ID for configuration
 - `takopi [engine]` - Run with a specific engine backend
 
 ## Global Options
@@ -71,8 +72,8 @@ The following engines are built into Takopi:
 
 - `takopi codex` - Run with the Codex engine
 - `takopi claude` - Run with the Claude engine
-- `takopi openai` - Run with the OpenAI engine
-- `takopi gemini` - Run with the Gemini engine
+- `takopi opencode` - Run with the OpenCode engine
+- `takopi pi` - Run with the Pi engine
 
 ### Plugin Engines
 
